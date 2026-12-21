@@ -1412,20 +1412,6 @@ namespace
         const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
         return x * x + y * y + z * z;
     }
-
-    void LogRoomScale(bool ok, const Vector &abs, const Vector &server, const Vector &client)
-    {
-        static bool logged[2] = {};
-        if (logged[ok])
-            return;
-        logged[ok] = true;
-
-        std::ofstream log("VR\\roomscale.log", std::ios::app);
-        log << (ok ? "room-scale active" : "room-scale OFF: player position fields don't match")
-            << " | server abs " << abs.x << " " << abs.y << " " << abs.z
-            << " | server +0x2BC " << server.x << " " << server.y << " " << server.z
-            << " | client +0x12C " << client.x << " " << client.y << " " << client.z << "\n";
-    }
 }
 
 Vector VR::GetHeadOffset() const
@@ -1533,7 +1519,6 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
         && SquaredDistance(serverOrigin, absOrigin) < 8.0f * 8.0f
         && SquaredDistance(clientOrigin, absOrigin) < 64.0f * 64.0f;
 
-    LogRoomScale(fieldsMatch, absOrigin, serverOrigin, clientOrigin);
     m_RoomScaleDriving = fieldsMatch;
     if (!fieldsMatch)
     {
@@ -1695,6 +1680,10 @@ void VR::UpdateAim(void *localPlayer)
 {
     m_AimPos = Trace((uint32_t*)localPlayer);
 
+    VMatrix head;
+    m_EffectsThroughPortal = PortalBetween(GetRightControllerAbsPos(), m_EffectsPortal)
+        && !PortalBetween(GetViewOrigin(m_SetupOrigin), head);
+
     C_Portal_Player *portalPlayer = (C_Portal_Player*)localPlayer;
     // C_BasePlayer::GetActiveWeapon
     auto activeWeaponAddr = (*(int(__thiscall**)(void*))(*(uintptr_t*)portalPlayer + 968))(portalPlayer);
@@ -1725,17 +1714,6 @@ void VR::UpdateAim(void *localPlayer)
         portalPlayer->m_PointLaser = NULL;
     }
 
-    // One line whenever what the laser depends on changes, to see why it is missing.
-    const int state = (activeWeaponAddr ? 1 : 0) | (m_DrawCrosshair ? 2 : 0) | (portalPlayer->m_PointLaser ? 4 : 0) | (m_AimMode << 3);
-    static int lastState = -1;
-    static int lines = 0;
-    if (state != lastState && lines < 40) {
-        lastState = state;
-        ++lines;
-        std::ofstream log("VR\\aim.log", lines == 1 ? std::ios::trunc : std::ios::app);
-        log << "AimMode=" << m_AimMode << " gun=" << (activeWeaponAddr != 0) << " crosshairAllowed=" << m_DrawCrosshair
-            << " beamExists=" << (portalPlayer->m_PointLaser != NULL) << "\n";
-    }
 }
 
 void VR::HideAimDot()

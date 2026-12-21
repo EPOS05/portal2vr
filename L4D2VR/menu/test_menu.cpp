@@ -183,7 +183,7 @@ int main()
         auto ch = changedLayers();
         CHECK(has(ch, Panel::kLayerTabs) && has(ch, Panel::kLayerRow0) && !has(ch, Panel::kLayerBase));   // base is never re-sent
         CHECK(p.layer(Panel::kLayerHotTab0 + 1).canvas.width() > 1);
-        CHECK(p.layer(Panel::kLayerRow0 + 3).visible && !p.layer(Panel::kLayerRow0 + 4).visible);
+        CHECK(p.layer(Panel::kLayerRow0 + 5).visible && !p.layer(Panel::kLayerRow0 + 6).visible);
     }
     host.v["AimMode"] = 2;
     click(p, find(menu::SettingsPanel::Hit::Plus, 1));              // arrows walk through the options and wrap

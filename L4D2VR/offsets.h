@@ -1,7 +1,6 @@
 #pragma once
 #include "sigscanner.h"
 #include "game.h"
-#include <fstream>
 
 
 struct Offset
@@ -23,13 +22,6 @@ struct Offset
         if (newOffset > 0)
         {
             this->offset = newOffset;
-
-            // The game differs from the build the offsets were taken from. A signature with several matches
-            // may then have found the wrong function, so note it.
-            std::ofstream log("VR\\offsets.log", std::ios::app);
-            log << moduleName << " moved to 0x" << std::hex << newOffset << std::dec << ", "
-                << SigScanner::FindAll(moduleName, signature, 10).size() << " match(es) (10 = ten or more): "
-                << signature << "\n";
         }
             
         if (newOffset == -1)

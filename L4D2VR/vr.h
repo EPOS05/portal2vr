@@ -140,7 +140,7 @@ public:
 	void HideWallFade();
 
 	bool m_RecreateBeam = false;
-	bool m_SteadyGun = false;				// config "SteadyGun": no gun bob / lag
+	bool m_SteadyGun = false;				// config "SteadyGun": no gun bob
 	bool m_GunEffectFix = true;			// config "GunEffectFix": effects stay on the gun
 	float m_CrosshairSize = 1.0f;
 	bool m_AimDotIsImage = false;
@@ -301,6 +301,9 @@ public:
 	void ShotThroughPortal(Vector &start, Vector &direction);
 	bool EyeNearPortal(const Vector &eye, bool through);
 	bool m_HideOwnModel = false;			// set while drawing a view that looks through a portal
+	Vector m_BodyAtView;					// where the copy of your body next to your eyes would be
+	bool m_EffectsThroughPortal = false;	// gun through a portal, head not: gun and its effects show at the other portal
+	VMatrix m_EffectsPortal;
 	Vector GetViewOriginLeft(Vector setupOrigin);
 	Vector GetViewOriginRight(Vector setupOrigin);
 	bool PressedDigitalAction(vr::VRActionHandle_t &actionHandle, bool checkIfActionChanged = false);

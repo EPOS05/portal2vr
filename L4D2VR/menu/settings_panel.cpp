@@ -93,6 +93,8 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
                    { { 0, "None" }, { 1, "Dot" }, { 2, "Laser" } }),
             button("recenter", "Recenter", "Reset where you stand in the game world.", "RECENTER"),
             toggle("RoomScale", "Room-scale walking", "Walking in your room moves you in the game.", true),
+            toggle("RoomScalePortals", "Walk through portals", "Peek, shoot and walk through portals in your room.", true),
+            number("CrosshairSize", "Aim dot size", "Size of the dot when the aim indicator is set to Dot.", 1.0, 0.1, 5.0, 0.1, 1),
         } },
         { "WEAPON", {
             number("ViewmodelPosCustomOffsetX", "Gun position X", "Nudge the portal gun in your hand.", 0, -10, 10, 0.1, 1),
@@ -110,6 +112,7 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             toggle("RenderWindow", "Desktop mirror", "Renders the game a third time for the monitor. Costs performance.", false),
             toggle("ApplyPitchAndRollPortalRotationOffset", "Tilt through portals",
                    "The view tilts with the exit portal, then levels out. Can cause nausea.", false),
+            toggle("SteadyGun", "Steady gun", "No gun bob while walking. Experimental.", false),
         } },
     };
     for (const Page& pg : pages_)

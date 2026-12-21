@@ -241,6 +241,22 @@ public:
 	static void __fastcall dItemPostFrameServer(void *ecx, void *edx);
 	static int __fastcall dGetPrimaryAttackActivity(void *ecx, void *edx, void* meleeInfo);
 	static Vector *__fastcall dEyePosition(void *ecx, void *edx, Vector *eyePos);
+	typedef void(__thiscall *tViewModelAttachment)(void *, int, matrix3x4_t &);
+	typedef bool(__thiscall *tSkipOwnBody)(void *);
+	typedef int(__thiscall *tDrawWorldGun)(void *, int, const void *);
+	typedef bool(__thiscall *tIsRenderingPortal)(void *);
+	static inline Hook<tViewModelAttachment> hkViewModelAttachment;
+	static inline Hook<tSkipOwnBody> hkSkipOwnBody;
+	static inline Hook<tDrawWorldGun> hkDrawWorldGun;
+	static inline Hook<tIsRenderingPortal> hkIsRenderingPortal;
+	static inline uint8_t **m_PortalRender = nullptr;	// the game's portal renderer
+	static inline bool m_DrawingOwnGun = false;
+	static void __fastcall dViewModelAttachment(void *ecx, void *edx, int attachment, matrix3x4_t &matrix);
+	static bool __fastcall dSkipOwnBody(void *ecx, void *edx);
+	static int __fastcall dDrawWorldGun(void *ecx, void *edx, int flags, const void *instance);
+	static bool __fastcall dIsRenderingPortal(void *ecx, void *edx);
+	static int PortalViewDepth();
+	static void DrawThroughPortal(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dDrawModelExecute(void *ecx, void* edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dPushRenderTargetAndViewport(void *ecx, void *edx, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);
 	static void __fastcall dPopRenderTargetAndViewport(void *ecx, void *edx);
@@ -301,13 +317,10 @@ public:
 	static inline tPrecacheParticleSystem PrecacheParticleSystem;
 
 	// Viewmodel fixes; only installed when their signature is found exactly once.
-	typedef void(__thiscall *tCalcViewModelLag)(void *, Vector &, QAngle &, QAngle &);
 	typedef void(__thiscall *tAddViewmodelBob)(void *, void *, Vector &, QAngle &);
 	typedef void(__cdecl *tFormatViewModelAttachment)(void *, Vector &, bool);
-	static inline Hook<tCalcViewModelLag> hkCalcViewModelLag;
 	static inline Hook<tAddViewmodelBob> hkAddViewmodelBob;
 	static inline Hook<tFormatViewModelAttachment> hkFormatViewModelAttachment;
-	static void __fastcall dCalcViewModelLag(void *ecx, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles);
 	static void __fastcall dAddViewmodelBob(void *ecx, void *edx, void *viewModel, Vector &origin, QAngle &angles);
 	static void __cdecl dFormatViewModelAttachment(void *player, Vector &origin, bool inverse);
 	void initViewModelHooks();

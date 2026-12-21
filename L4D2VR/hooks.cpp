@@ -6,13 +6,13 @@
 #include "vr.h"
 #include "offsets.h"
 #include "sigscanner.h"
-#include <fstream>
 #include <iostream>
 #include <algorithm>
 #include <cstring>
 #include <vector>
 
 QAngle TransformAnglesToWorldSpace(const QAngle &angles, const matrix3x4_t &parentMatrix);	// vr.cpp
+void ConcatTransforms(const matrix3x4_t &in1, const matrix3x4_t &in2, matrix3x4_t &out);	// vr.cpp
 
 Hooks::Hooks(Game *game)
 {
@@ -191,7 +191,7 @@ bool __fastcall Hooks::dCHudCrosshair_ShouldDraw(void* ecx, void* edx) {
 
 // The model renderer's drawing function. It is taken from its place in the renderer's method list (19), and only
 // used if it starts and returns the way the current Portal 2 build's does: hooking anything else would crash.
-static void *FindDrawModelExecute(IModelRender *modelRender, std::ofstream &details)
+static void *FindDrawModelExecute(IModelRender *modelRender)
 {
 	if (!modelRender)
 		return nullptr;
@@ -202,63 +202,67 @@ static void *FindDrawModelExecute(IModelRender *modelRender, std::ofstream &deta
 	uint8_t *code = static_cast<uint8_t *>(vtable[19]);
 	static const uint8_t start[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x7C, 0x02, 0x00, 0x00, 0x53, 0x8B, 0x5D, 0x10, 0x8B, 0x43, 0x2C };
 	if (IsBadReadPtr(code, sizeof(start)) || memcmp(code, start, sizeof(start)) != 0)
-	{
-		details << "slot 19 starts differently\n";
 		return nullptr;
-	}
 
 	// mov esp, ebp / pop ebp / ret 0x10: it takes four arguments, as our replacement does.
 	for (int i = sizeof(start); i < 0x2000 && !IsBadReadPtr(code + i, 6); ++i)
 	{
 		if (code[i] == 0x8B && code[i + 1] == 0xE5 && code[i + 2] == 0x5D && code[i + 3] == 0xC2)
 		{
-			if (code[i + 4] == 0x10 && code[i + 5] == 0x00)
-				return code;
-			details << "slot 19 takes a different number of arguments: " << static_cast<int>(code[i + 4]) << " bytes\n";
-			return nullptr;
+			return code[i + 4] == 0x10 && code[i + 5] == 0x00 ? code : nullptr;
 		}
 	}
-	details << "slot 19: end of function not found\n";
 	return nullptr;
 }
 
-// Signatures from portal_reloaded_vr (bob, lag) and the portal2vr dxvk 2.7.1 fork (attachments).
+// Signatures from portal_reloaded_vr (bob) and the portal2vr dxvk 2.7.1 fork (attachments). A function that isn't
+// found in this game version is left as it was.
 void Hooks::initViewModelHooks()
 {
-	std::ofstream log("VR\\viewmodel.log", std::ios::trunc);
-
-	const auto install = [&log](const char *name, auto &hook, const char *signature, auto detour)
+	const auto install = [](auto &hook, const char *signature, auto detour)
 	{
 		void *target = SigScanner::FindUnique("client.dll", signature);
-		const bool ok = target && !hook.createHook(target, reinterpret_cast<LPVOID>(detour)) && !hook.enableHook();
-		log << name << (ok ? ": hooked" : ": not found in this game version, left as it was") << "\n";
+		if (target && !hook.createHook(target, reinterpret_cast<LPVOID>(detour)))
+			hook.enableHook();
 	};
 
-	install("gun lag", hkCalcViewModelLag,
-		"53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 83 EC 3C 56 6A 00 6A 00 8D 45 E8 8B F1 8B 4B 0C 50 51 E8 ? ? ? ? 8B 15 ? ? ? ? F3 0F 10 42 10",
-		&dCalcViewModelLag);
-	install("gun bob", hkAddViewmodelBob,
+	install(hkAddViewmodelBob,
 		"55 8B EC 83 EC 7C 53 8B 5D 10 56 57 8D 45 E8 50 8B F1 8D 4D D0 51 8D 55 F4 52 53 E8 ? ? ? ? 8B 06 8B 90 C0 04 00 00",
 		&dAddViewmodelBob);
-	install("gun effect position", hkFormatViewModelAttachment,
+	install(hkFormatViewModelAttachment,
 		"55 8B EC 8B 45 08 83 EC 28 53 56 57 33 FF 85 C0",
 		&dFormatViewModelAttachment);
 
-	std::ofstream details("VR\\bodyhide.log", std::ios::trunc);
-	void *draw = FindDrawModelExecute(m_Game->m_ModelRender, details);
-	const bool ok = draw && !hkDrawModelExecute.createHook(draw, reinterpret_cast<LPVOID>(&dDrawModelExecute))
-		&& !hkDrawModelExecute.enableHook();
-	details << (ok ? "hooked" : "not hooked") << "\n";
-	log << "hide own body in portals" << (ok ? ": hooked" : ": not found in this game version, left as it was") << "\n";
+	// Your own body while peeking through a portal: drawn where you stand, not at your eyes.
+	void *skip = SigScanner::FindUnique("client.dll",
+		"55 8B EC A1 ? ? ? ? 83 EC 20 83 78 30 00 56 8B F1 0F 84 ? ? ? ? 8B 0D ? ? ? ? 8B 11 8B 82 FC 01 00 00 6A 00 FF D0 50 56 68 AF 06 00 00");
+	if (skip && !hkSkipOwnBody.createHook(skip, reinterpret_cast<LPVOID>(&dSkipOwnBody)))
+	{
+		// The function reads the portal renderer with "mov ecx, [address]" at byte 0x56.
+		const uint8_t *code = static_cast<const uint8_t *>(hkSkipOwnBody.pTarget);
+		m_PortalRender = *reinterpret_cast<uint8_t **const *>(code + 0x58);
+		hkSkipOwnBody.enableHook();
+	}
+	void *worldGun = SigScanner::FindUnique("client.dll",
+		"55 8B EC 83 EC 24 80 B9 6C 03 00 00 00 89 4D FC 75 08 33 C0 8B E5 5D C2 08 00 56 8D 71 FC 57 8B CE E8 ? ? ? ? 8B F8 85 FF 0F 84 80 00 00 00");
+	void *inPortal = SigScanner::FindUnique("client.dll", "33 C0 39 81 08 0C 00 00 0F 95 C0 C3");
+	if (worldGun && inPortal && !hkIsRenderingPortal.createHook(inPortal, reinterpret_cast<LPVOID>(&dIsRenderingPortal))
+		&& !hkDrawWorldGun.createHook(worldGun, reinterpret_cast<LPVOID>(&dDrawWorldGun)))
+	{
+		hkIsRenderingPortal.enableHook();
+		hkDrawWorldGun.enableHook();
+	}
+	install(hkViewModelAttachment,
+		"55 8B EC 8B 01 8B 90 94 03 00 00 83 EC 0C 56 FF D2 8B F0 85 F6 74 14 8B 06 8B 90 54 02 00 00 8B CE FF D2 84 C0 74 04 8B C6 EB 02 33 C0 8B 75 0C F3 0F 10 46 0C",
+		&dViewModelAttachment);
+
+	// Keeps the copies of your body that must not show from being drawn.
+	void *draw = FindDrawModelExecute(m_Game->m_ModelRender);
+	if (draw && !hkDrawModelExecute.createHook(draw, reinterpret_cast<LPVOID>(&dDrawModelExecute)))
+		hkDrawModelExecute.enableHook();
 }
 
-// In VR the gun stays where the hand is: no trailing behind turns, no swinging while walking.
-void __fastcall Hooks::dCalcViewModelLag(void *ecx, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles)
-{
-	if (!m_VR->m_IsVREnabled || !m_VR->m_SteadyGun)
-		hkCalcViewModelLag.fOriginal(ecx, origin, angles, originalAngles);
-}
-
+// In VR the gun stays where the hand is: no swinging while walking.
 void __fastcall Hooks::dAddViewmodelBob(void *ecx, void *edx, void *viewModel, Vector &origin, QAngle &angles)
 {
 	if (!m_VR->m_IsVREnabled || !m_VR->m_SteadyGun)
@@ -278,7 +282,6 @@ void Hooks::PrecacheLaserParticle()
 {
 	static const std::vector<int> candidates = SigScanner::FindAll("server.dll",
 		"55 8B EC 8B 0D ? ? ? ? 8B 55 08 8B 01 8B 40 20 6A 00 6A FF", 10);
-	static bool logged = false;
 
 	uint8_t *server = reinterpret_cast<uint8_t *>(GetModuleHandle("server.dll"));
 	for (int offset : candidates)
@@ -297,16 +300,10 @@ void Hooks::PrecacheLaserParticle()
 			continue;
 
 		PrecacheParticleSystem = reinterpret_cast<tPrecacheParticleSystem>(function);
-		const int index = PrecacheParticleSystem("robot_point_beam");
-		if (!logged)
-			std::ofstream("VR\\laser.log", std::ios::trunc) << "laser particle precached, index " << index << "\n";
-		logged = true;
+		PrecacheParticleSystem("robot_point_beam");
 		return;
 	}
 
-	if (!logged)
-		std::ofstream("VR\\laser.log", std::ios::trunc) << "particle table not found among " << candidates.size() << " helpers\n";
-	logged = true;
 }
 
 void __fastcall Hooks::dClientThink(void* ecx, void* edx) {
@@ -408,6 +405,8 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	VMatrix leftMatrix, rightMatrix;
 	const bool leftThrough = m_VR->PortalBetween(leftEye, leftMatrix);
 	const bool rightThrough = m_VR->PortalBetween(rightEye, rightMatrix);
+	if (leftThrough || rightThrough)
+		m_VR->m_BodyAtView = (leftThrough ? leftMatrix : rightMatrix) * m_VR->m_SetupOrigin;
 
 	// Left eye CViewSetup
 	QAngle tempAngle = QAngle(setup.angles.x, setup.angles.y, setup.angles.z);
@@ -693,30 +692,110 @@ Vector *Hooks::dEyePosition(void *ecx, void *edx, Vector *eyePos)
 	return result;
 }
 
+// Draws a model again on the other side of the portal, by moving each of its bones there.
+void Hooks::DrawThroughPortal(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
+{
+	constexpr int kMaxBones = 256;
+	if (!state || !pCustomBoneToWorld)
+		return;
+
+	// DrawModelState_t starts with the model's studiohdr_t: "IDST" first, the number of bones at byte 156.
+	const uint8_t *studio = *static_cast<const uint8_t *const *>(state);
+	if (!studio || IsBadReadPtr(studio, 160) || memcmp(studio, "IDST", 4) != 0)
+		return;
+	const int count = *reinterpret_cast<const int *>(studio + 156);
+	if (count < 1 || count > kMaxBones || IsBadReadPtr(pCustomBoneToWorld, count * sizeof(matrix3x4_t)))
+		return;
+
+	static matrix3x4_t moved[kMaxBones];
+	const matrix3x4_t *bones = static_cast<const matrix3x4_t *>(pCustomBoneToWorld);
+	for (int i = 0; i < count; ++i)
+		ConcatTransforms(m_VR->m_EffectsPortal.As3x4(), bones[i], moved[i]);
+
+	ModelRenderInfo_t there = info;
+	there.origin = m_VR->m_EffectsPortal * info.origin;
+	hkDrawModelExecute.fOriginal(ecx, renderContext, state, there, moved);
+}
+
+// Gun through a portal but head not: the points on the gun that its lights and the laser hang on move through with it,
+// direction included. Only here: the game also adjusts particle positions while drawing them, which must not move twice.
+void __fastcall Hooks::dViewModelAttachment(void *ecx, void *edx, int attachment, matrix3x4_t &matrix)
+{
+	hkViewModelAttachment.fOriginal(ecx, attachment, matrix);
+
+	if (m_VR->m_IsVREnabled && m_VR->m_EffectsThroughPortal)
+	{
+		matrix3x4_t moved;
+		ConcatTransforms(m_VR->m_EffectsPortal.As3x4(), matrix, moved);
+		matrix = moved;
+	}
+}
+
+// 0 while drawing what you see directly, 1 or more while drawing a view seen through a portal. -1 if unknown.
+int Hooks::PortalViewDepth()
+{
+	if (!m_PortalRender || !*m_PortalRender)
+		return -1;
+	return *reinterpret_cast<const int *>(*m_PortalRender + 0xBA0);
+}
+
+// The game leaves your own body out of what you see directly. With only your head through a portal you are still
+// standing across the room, so it has to be drawn there.
+bool __fastcall Hooks::dSkipOwnBody(void *ecx, void *edx)
+{
+	if (m_VR->m_HideOwnModel && PortalViewDepth() == 0
+		&& ecx == m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer()))
+		return false;
+	return hkSkipOwnBody.fOriginal(ecx);
+}
+
+// The same for the gun your body holds: the game only draws it in views through a portal, so it is told this is one.
+int __fastcall Hooks::dDrawWorldGun(void *ecx, void *edx, int flags, const void *instance)
+{
+	m_DrawingOwnGun = m_VR->m_HideOwnModel && PortalViewDepth() == 0;
+	const int result = hkDrawWorldGun.fOriginal(ecx, flags, instance);
+	m_DrawingOwnGun = false;
+	return result;
+}
+
+bool __fastcall Hooks::dIsRenderingPortal(void *ecx, void *edx)
+{
+	return m_DrawingOwnGun || hkIsRenderingPortal.fOriginal(ecx);
+}
+
 void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
 {
-	// Looking through a portal with your head, your body would be seen from outside: don't draw it then.
+	const char *name = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
+	if (name && IsBadStringPtrA(name, 260))
+		name = nullptr;
+
+	// Looking through a portal with your head, your body is drawn only where you see it directly and really stand.
+	// The copy at your eyes and the ones seen through portals are left out.
 	if (m_VR->m_HideOwnModel)
 	{
-		// Diagnosis: what gets drawn while peeking, once per entity.
-		static std::vector<int> seen;
-		if (seen.size() < 80 && std::find(seen.begin(), seen.end(), info.entity_index) == seen.end())
+		const bool own = info.entity_index == m_Game->m_EngineClient->GetLocalPlayer()
+			|| (name && (strstr(name, "w_portalgun") || strstr(name, "player/chell")));
+		if (own)
 		{
-			seen.push_back(info.entity_index);
-			const char *model = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
-			std::ofstream("VR\\bodyhide.log", std::ios::app) << "drawn: entity " << info.entity_index << " (player is "
-				<< m_Game->m_EngineClient->GetLocalPlayer() << ") "
-				<< (model && !IsBadStringPtrA(model, 260) ? model : "?") << "\n";
+			if (PortalViewDepth() != 0)
+				return;
+
+			// The copy at the other portal may report your own position, so go by where its first bone is.
+			Vector at = info.origin;
+			const float *bone = static_cast<const float *>(pCustomBoneToWorld);
+			if (bone && !IsBadReadPtr(bone, 12 * sizeof(float)))
+				at = Vector(bone[3], bone[7], bone[11]);
+
+			const Vector toView = at - m_VR->m_BodyAtView, toBody = at - m_VR->m_SetupOrigin;
+			if (toView.x * toView.x + toView.y * toView.y + toView.z * toView.z
+				<= toBody.x * toBody.x + toBody.y * toBody.y + toBody.z * toBody.z)
+				return;
 		}
-
-		if (info.entity_index == m_Game->m_EngineClient->GetLocalPlayer())
-			return;
-
-		const char *name = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
-		// The copy of you that the game draws at the other portal isn't your entity, so it is matched by model.
-		if (name && !IsBadStringPtrA(name, 260) && (strstr(name, "w_portalgun") || strstr(name, "player/chell")))
-			return;
 	}
+
+	// Gun through a portal but head not: draw it a second time where it comes out, with the laser and its lights.
+	if (m_VR->m_EffectsThroughPortal && name && strstr(name, "v_portalgun"))
+		DrawThroughPortal(ecx, renderContext, state, info, pCustomBoneToWorld);
 
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
 }

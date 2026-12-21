@@ -21,14 +21,14 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 * Room-scale walking with wall collision (the view fades to black if you look into a wall)
 * Peeking, shooting and walking through portals with your own movement, including floor and ceiling portals
   (the view turns with the exit portal)
-* Your own body is hidden while your head is through a portal
+* With your head through a portal, you can look back and see your body standing where you really are
 * Workshop content
 * VR settings inside the game's own pause menu (see below)
 
 ## Things that need fixing
 * Use the game's own haptic feedback
 * In-game UI and pause menu are still flat (not a VR-native UI)
-* `SteadyGun` only removes gun bob: the gun lag function isn't found in the current game version
+* The gun may trail slightly behind quick turns
 * CPU is underutilized
 
 ## How to use
@@ -60,7 +60,8 @@ with a newer one, unzip it into a new folder and copy everything in the old `dat
 Walk around your room to move in the game. At a portal:
 
 * **Peek:** move your head a little way into the portal to look around on the other side.
-* **Shoot through:** reach the portal gun through and fire. Your head can stay behind.
+* **Shoot through:** reach the portal gun through and fire. Your head can stay behind, and you see the gun come out of
+  the other portal.
 * **Walk through:** keep stepping forward and your body follows. Stepping over a floor portal drops you in.
 
 Peeking into a floor portal means getting your head below the game's floor, which your real floor mostly prevents, and a
@@ -84,8 +85,8 @@ These options are in `VR/config.txt`:
 ## VR settings (in-game)
 Open Portal 2's pause menu (or main menu) in VR: a small **VR SETTINGS** tab appears next to it. Point a controller at it
 and pull the trigger to open the panel; **BACK** closes it. Turning and comfort vignettes, controls (left-handed, aim
-indicator, recenter, room-scale walking), portal gun offsets and visuals (world scale, IPD, anti-aliasing, tilt through
-portals) are all there. Changes apply immediately and are saved to
+indicator and dot size, recenter, room-scale walking and portals), portal gun offsets and visuals (world scale, IPD, anti-aliasing, tilt through
+portals, steady gun) are all there. Changes apply immediately and are saved to
 `VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
 Source: [`L4D2VR/menu/`](L4D2VR/menu) and [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_settings.cpp).
 
@@ -146,10 +147,6 @@ that arrive through the launcher, so the mod and the launcher have their own rel
 If the portal gun is not in your hand after updating from an older version:
 * Set `ViewmodelPosCustomOffsetX`, `Y` and `Z` in `VR/config.txt` to `0.0`. The correction is now built in, and your
   old values are added on top of it.
-
-If your body shows while peeking through a portal, or the gun trails or bobs differently than expected:
-* `VR/viewmodel.log` lists which game functions the mod found. A game update can move them. Include that file and
-  `VR/bodyhide.log` when you report it.
 
 If you have no audio:
 * Go to `steamapps\common\Portal 2\portal2_dlc3` and run `UpdateSoundCache.cmd`.
