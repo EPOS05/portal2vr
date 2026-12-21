@@ -177,3 +177,88 @@ def test_switch_without_install_fails_cleanly(mod_source, game_dir, tmp_path):
     inst = make(mod_source, game_dir, tmp_path)
     assert inst.set_enabled(False) == 0                            # nothing to park
     assert inst.status().state == ModState.NOT_INSTALLED
+
+
+# -- overwriting existing game files ------------------------------------------
+def overwrite_setup(mod_source, game_dir, tmp_path):
+    (game_dir / "bin" / "d3d9.dll").write_bytes(b"base game")
+    inst = make(mod_source, game_dir, tmp_path)
+    inst.install()
+    return inst, game_dir / "bin" / "d3d9.dll"
+
+
+def test_disable_restores_original_and_enable_brings_mod_back(mod_source, game_dir, tmp_path):
+    inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    mod = dll.read_bytes()
+    for _ in range(2):
+        inst.set_enabled(False)
+        assert inst.set_enabled(False) == 0
+        assert dll.read_bytes() == b"base game" and inst.status().state == ModState.DISABLED
+        inst.set_enabled(True)
+        assert dll.read_bytes() == mod and inst.status().state == ModState.INSTALLED
+    inst.set_enabled(False)
+    inst.uninstall()
+    assert dll.read_bytes() == b"base game"
+    assert not list(game_dir.rglob("*.p2vr_*")) and not list(game_dir.rglob("*.vr_off"))
+
+
+def test_lost_launcher_data_still_knows_the_original(mod_source, game_dir, tmp_path):
+    _, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    fresh = Installer(mod_source, game_dir, data_dir=tmp_path / "empty")
+    fresh.install()
+    fresh.uninstall()
+    assert dll.read_bytes() == b"base game"
+    assert not (game_dir / "p2vr_manifest.json").exists()
+
+
+def test_game_update_becomes_the_new_original(mod_source, game_dir, tmp_path):
+    inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    dll.write_bytes(b"patched game")
+    inst.install()
+    inst.uninstall()
+    assert dll.read_bytes() == b"patched game"
+
+
+def test_uninstall_leaves_a_file_the_game_replaced(mod_source, game_dir, tmp_path):
+    inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    dll.write_bytes(b"patched game")
+    inst.uninstall()
+    assert dll.read_bytes() == b"patched game"
+
+
+def test_file_dropped_by_new_version_is_restored(mod_source, game_dir, tmp_path):
+    inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    extra = mod_source / "portal2" / "extra.txt"
+    extra.parent.mkdir()
+    extra.write_text("mod")
+    (game_dir / "portal2" / "extra.txt").write_text("base")
+    inst.install()
+    extra.unlink()
+    inst.install()
+    assert (game_dir / "portal2" / "extra.txt").read_text() == "base"
+
+
+def test_old_launcher_backups_are_migrated(mod_source, game_dir, tmp_path):
+    import json
+    data = tmp_path / "idata"
+    inst = make(mod_source, game_dir, tmp_path)
+    inst.install()
+    (game_dir / "p2vr_manifest.json").unlink()
+    backup = data / "old_d3d9"
+    data.mkdir(exist_ok=True)
+    backup.write_bytes(b"base game")
+    (data / "install_state.json").write_text(json.dumps({inst._key: {
+        "version": "v0.3.0", "files": list_mod_files(mod_source), "backups": {"bin/d3d9.dll": str(backup)}}}))
+    inst.uninstall()
+    assert (game_dir / "bin" / "d3d9.dll").read_bytes() == b"base game"
+
+
+def test_damaged_manifest_changes_nothing(mod_source, game_dir, tmp_path):
+    inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
+    mod = dll.read_bytes()
+    (game_dir / "p2vr_manifest.json").write_text("{broken")
+    assert inst.status().state == ModState.NEEDS_UPDATE
+    for action in (inst.install, inst.uninstall, lambda: inst.set_enabled(False)):
+        with pytest.raises(InstallError):
+            action()
+    assert dll.read_bytes() == mod

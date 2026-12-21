@@ -7,8 +7,10 @@ Design goals (these were the weak spots of the old launcher):
 * **Honest status** - based on file hashes, so "Installed" really means installed and
   up to date; partially installed or outdated copies are reported as NEEDS_UPDATE.
 * **All-or-nothing copy** - every file is staged first; if staging fails nothing changes.
-* **Reversible** - pre-existing foreign files (e.g. another d3d9.dll) are backed up and
-  restored on uninstall; settings are backed up on uninstall and restored on reinstall.
+* **Reversible** - a file that already exists (game file or foreign d3d9.dll) is kept next to
+  the mod file as ``<name>.p2vr_orig`` and put back on disable and uninstall; settings are backed up on uninstall and restored on reinstall.
+* **The game folder remembers** - ``p2vr_manifest.json`` in the Portal 2 folder records what was
+  installed, so a launcher that lost its own data never mistakes a modded folder for a clean one.
 * **Works without launcher state** - a manual or old-launcher install is recognised by content.
 * **Instant VR / normal switch** - the mod's files are renamed (``d3d9.dll`` -> ``d3d9.dll.vr_off``), not
   deleted, so Portal 2 starts like the untouched game and switching back takes a blink. Works with any mod version
@@ -38,6 +40,8 @@ CONFIG_REL = "VR/config.txt"
 SOFT_FILES = {CONFIG_REL.lower(), "portal2_dlc3/maps/soundcache/_master.cache"}
 STATE_FILE = "install_state.json"
 OFF_SUFFIX = ".vr_off"      # a switched-off mod file: bin/d3d9.dll -> bin/d3d9.dll.vr_off
+ORIG_SUFFIX = ".p2vr_orig"  # the file that was there before the mod
+MANIFEST = "p2vr_manifest.json"  # lives in the game folder
 
 ProgressCb = Callable[[float, str], None]
 
@@ -106,20 +110,96 @@ class Installer:
         except Exception:
             return {}
 
+    @property
+    def manifest_path(self) -> Path:
+        return self.game / MANIFEST
+
     def _record(self) -> dict:
-        return self._read_all_state().get(self._key, {})
+        """{"version": str, "files": {rel: {"mod": [hashes we wrote], "original": hash or None}}}
+
+        The manifest in the game folder wins. Without one, a record from an older launcher is converted;
+        its empty "mod" list means "installed by us, hash unknown".
+        """
+        if self.manifest_path.exists():
+            try:
+                record = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+                if not isinstance(record["files"], dict):
+                    raise ValueError("bad file list")
+                return record
+            except Exception as exc:
+                raise InstallError(
+                    f"{MANIFEST} in the Portal 2 folder is damaged, so nothing was changed. "
+                    "Verify the game files in Steam, delete that file and install again.") from exc
+        old = self._read_all_state().get(self._key)
+        if not old:
+            return {}
+        return {"version": old.get("version"), "backups": old.get("backups", {}),
+                "files": {rel: {"mod": [], "original": None} for rel in old.get("files", [])}}
 
     def _write_record(self, record: Optional[dict]) -> None:
-        state = self._read_all_state()
         if record is None:
-            state.pop(self._key, None)
+            self.manifest_path.unlink(missing_ok=True)
         else:
-            state[self._key] = record
-        atomic_write_text(self.data / STATE_FILE, json.dumps(state, indent=2))
+            atomic_write_text(self.manifest_path, json.dumps(record, indent=2))
+        state = self._read_all_state()
+        if state.pop(self._key, None) is not None:      # the old-style record is now obsolete
+            atomic_write_text(self.data / STATE_FILE, json.dumps(state, indent=2))
 
-    @property
-    def _backup_dir(self) -> Path:
-        return self.data / "backups"
+    def _load_and_migrate(self) -> dict:
+        """Like _record(), but first moves an older launcher's backups next to their files."""
+        record = self._record()
+        backups = record.pop("backups", None)
+        if backups is None:
+            return record
+        for rel, path in backups.items():
+            if rel in record["files"] and Path(path).is_file():
+                orig = self._orig_path(rel)
+                if not orig.exists():
+                    orig.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, orig)
+                record["files"][rel]["original"] = self.hashes.sha256(orig)
+        self._write_record(record)
+        return record
+
+    # -- whose file is this? ----------------------------------------------
+    def _matches_source(self, rel: str, path: Path) -> bool:
+        src = self.source / rel
+        return src.is_file() and self.hashes.sha256(path) == self.hashes.sha256(src)
+
+    def _is_ours(self, rel: str, path: Path, entry: Optional[dict]) -> bool:
+        """Is the file at `path` the mod's (safe to move or delete), not an original?"""
+        digest = self.hashes.sha256(path)
+        if self._matches_source(rel, path):
+            return True
+        if entry is None:                     # never installed by us, so assume it belongs to the game
+            return False
+        if digest in entry["mod"]:
+            return True
+        original = entry["original"]
+        if original is None and self._orig_path(rel).is_file():
+            original = self.hashes.sha256(self._orig_path(rel))
+        if digest == original:
+            return False
+        if rel.lower() in SOFT_FILES:
+            return True
+        return not entry["mod"]
+
+    def _remove_mod_file(self, rel: str, entry: Optional[dict]) -> Optional[str]:
+        """Take one mod file out of the game and put the original back. Returns a note for the user."""
+        dst, orig = self.game / rel, self._orig_path(rel)
+        self._off_path(rel).unlink(missing_ok=True)
+        if dst.is_file():
+            if self._is_ours(rel, dst, entry):
+                dst.unlink()
+            elif orig.is_file() and self.hashes.sha256(dst) == self.hashes.sha256(orig):
+                orig.unlink()                 # original is already in place (mod was switched off)
+                return None
+            else:
+                return f"Left {rel} alone: it changed after the mod was installed"
+        if orig.is_file():
+            os.replace(orig, dst)
+            return f"Restored your original {rel}"
+        return None
 
     @property
     def settings_backup(self) -> Path:
@@ -133,25 +213,37 @@ class Installer:
         src_version = read_version(self.source)
         if not files or not (self.source / "bin" / "d3d9.dll").is_file():
             return ModStatus(ModState.NO_SOURCE, source_version=src_version)
+        try:
+            record = self._record()
+        except InstallError:                  # damaged manifest: never report a clean game
+            return ModStatus(ModState.NEEDS_UPDATE, source_version=src_version)
+        entries = record.get("files", {})
         missing, outdated, off = [], [], []
+        ours_found = False
         for rel in files:
             dst = self.game / rel
             if rel.lower() == CONFIG_REL.lower():
                 if not dst.is_file():
                     missing.append(rel)
                 continue
+            original = entries.get(rel, {}).get("original")
+            if self._off_path(rel).is_file() and (
+                    not dst.is_file() or (original and self.hashes.sha256(dst) == original)):
+                off.append(rel)
+                continue
+            if dst.is_file() and self._matches_source(rel, dst):
+                ours_found = True
             if not dst.is_file():
-                if self._off_path(rel).is_file():
-                    off.append(rel)
-                else:
-                    missing.append(rel)
+                missing.append(rel)
             elif rel.lower() not in SOFT_FILES:
                 try:
                     if self.hashes.sha256(dst) != self.hashes.sha256(self.source / rel):
                         outdated.append(rel)
                 except OSError:
                     outdated.append(rel)
-        installed_version = self._record().get("version")
+        installed_version = record.get("version")
+        if not record and not off and not ours_found:     # only game files at these paths
+            return ModStatus(ModState.NOT_INSTALLED, None, src_version, list(files), [])
         switchable = [r for r in files if r.lower() != CONFIG_REL.lower()]
         if off and not missing and len(off) == len(switchable):
             return ModStatus(ModState.DISABLED, installed_version or src_version, src_version)
@@ -167,27 +259,45 @@ class Installer:
         p = self.game / rel
         return p.with_name(p.name + OFF_SUFFIX)
 
+    def _orig_path(self, rel: str) -> Path:
+        p = self.game / rel
+        return p.with_name(p.name + ORIG_SUFFIX)
+
     # -- switch ------------------------------------------------------------
     def set_enabled(self, enabled: bool, progress: Optional[ProgressCb] = None) -> int:
-        """Switch the mod on or off by renaming its files. Returns how many files were renamed.
+        """Switch the mod on or off by renaming its files. Returns how many files were switched.
 
-        Your VR settings (VR/config.txt) are never touched. Nothing is deleted, so this is always reversible.
+        Switching off puts a copy of each original back. Your VR settings (VR/config.txt) are never touched.
         """
         report = progress or (lambda f, t: None)
-        record_files = list(self._record().get("files") or list_mod_files(self.source))
-        files = [r for r in record_files if r.lower() != CONFIG_REL.lower()]
+        record = self._load_and_migrate()
+        entries = record.get("files", {})
+        all_files = list(entries) or list_mod_files(self.source)
+        files = [r for r in all_files if r.lower() != CONFIG_REL.lower()]
         if not files:
             raise InstallError("The mod isn't installed.")
+        if not record and self.status().state == ModState.NOT_INSTALLED:
+            return 0
         moved = 0
         try:
             for i, rel in enumerate(files, 1):
                 report(i / len(files), f"{'Enabling' if enabled else 'Disabling'} {rel}")
-                on, off = self.game / rel, self._off_path(rel)
-                src, dst = (off, on) if enabled else (on, off)
-                if src.is_file():
-                    if dst.exists():
-                        dst.unlink()          # stale copy from an interrupted switch; the source one is the real file
-                    os.replace(src, dst)
+                on, off, orig = self.game / rel, self._off_path(rel), self._orig_path(rel)
+                # no record (manual install): renaming is reversible, so assume it's the mod's
+                entry = entries.get(rel) if record else {"mod": [], "original": None}
+                if enabled and off.is_file():
+                    if on.is_file() and not self._is_ours(rel, on, entry):
+                        # a game update may have replaced the original while the mod was off
+                        shutil.copy2(on, orig)
+                        if record:
+                            entry["original"] = self.hashes.sha256(orig)
+                            self._write_record(record)
+                    os.replace(off, on)
+                    moved += 1
+                elif not enabled and on.is_file() and self._is_ours(rel, on, entry):
+                    os.replace(on, off)
+                    if orig.is_file():
+                        shutil.copy2(orig, on)
                     moved += 1
         except PermissionError as exc:
             raise InstallError("A file is in use. Close Portal 2 (and SteamVR if it holds the files), then try again.") from exc
@@ -203,9 +313,8 @@ class Installer:
         if not files:
             raise InstallError("No mod files available. Press DOWNLOAD VR MOD to get them.")
 
-        record = self._record()
-        previous_files = set(record.get("files", []))
-        backups: Dict[str, str] = dict(record.get("backups", {}))
+        record = self._load_and_migrate()
+        old = record.get("files", {})
         src_version = read_version(self.source)
         version_changed = record.get("version") != src_version
         notes: List[str] = []
@@ -232,22 +341,40 @@ class Installer:
                 t.unlink(missing_ok=True)
             raise InstallError(f"Could not copy mod files ({exc}). Nothing was changed.") from exc
 
-        # Phase 2: swap into place (backing up foreign files first)
+        # Phase 2: save the originals and write the manifest, both before any game file changes
+        entries: Dict[str, dict] = {}
+        try:
+            for rel in files:
+                if rel.lower() == CONFIG_REL.lower():
+                    entries[rel] = {"mod": [], "original": None}
+                    continue
+                dst, orig, entry = self.game / rel, self._orig_path(rel), old.get(rel)
+                if dst.is_file() and not self._is_ours(rel, dst, entry):
+                    # an existing .p2vr_orig without a record is the real original: never overwrite it
+                    if entry or not orig.exists():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(dst, orig)
+                        notes.append(f"Backed up your existing {rel}")
+                entries[rel] = {
+                    "mod": sorted(set((entry or {}).get("mod", [])) | {self.hashes.sha256(self.source / rel)}),
+                    "original": self.hashes.sha256(orig) if orig.is_file() else None,
+                }
+            self._write_record({"version": record.get("version"), "files": {**old, **entries}})
+        except Exception as exc:
+            for t in created_tmp:
+                t.unlink(missing_ok=True)
+            raise InstallError(f"Could not back up existing files ({exc}). No game file was replaced.") from exc
+
+        # Phase 3: swap into place
         try:
             for i, (rel, tmp, dst) in enumerate(staged, 1):
                 report(0.7 + 0.25 * i / max(1, len(staged)), f"Installing {rel}")
-                if dst.exists() and rel not in previous_files and rel not in backups:
-                    try:
-                        if self.hashes.sha256(dst) != self.hashes.sha256(self.source / rel):
-                            bpath = self._backup_dir / self._safe_name() / rel
-                            bpath.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(dst, bpath)
-                            backups[rel] = str(bpath)
-                            notes.append(f"Backed up your existing {rel}")
-                    except OSError:
-                        pass
                 os.replace(tmp, dst)
                 self._off_path(rel).unlink(missing_ok=True)
+            for rel in set(old) - set(files):       # dropped by this mod version
+                note = self._remove_mod_file(rel, old[rel])
+                if note:
+                    notes.append(note)
         except PermissionError as exc:
             for t in created_tmp:
                 t.unlink(missing_ok=True)
@@ -258,14 +385,13 @@ class Installer:
                 t.unlink(missing_ok=True)
             raise InstallError(f"Install failed: {exc}") from exc
 
-        # Phase 3: the user's config
+        # Phase 4: the user's config
         notes.extend(self._install_config())
 
-        self._write_record({
-            "version": src_version,
-            "files": files,
-            "backups": backups,
-        })
+        for rel, entry in entries.items():          # install finished: only the new hashes count
+            if rel.lower() != CONFIG_REL.lower():
+                entry["mod"] = [self.hashes.sha256(self.source / rel)]
+        self._write_record({"version": src_version, "files": entries})
         report(1.0, "Installed")
         return notes
 
@@ -294,15 +420,11 @@ class Installer:
             shutil.copy2(src_cfg, dst_cfg)
         return notes
 
-    def _safe_name(self) -> str:
-        return "".join(c if c.isalnum() else "_" for c in self._key)[-60:]
-
     # -- uninstall --------------------------------------------------------
     def uninstall(self, keep_settings: bool = True, progress: Optional[ProgressCb] = None) -> List[str]:
         report = progress or (lambda f, t: None)
-        record = self._record()
-        files = list(record.get("files") or list_mod_files(self.source))
-        backups: Dict[str, str] = record.get("backups", {})
+        entries = self._load_and_migrate().get("files", {})
+        files = list(entries) or list_mod_files(self.source)
         notes: List[str] = []
         if not files:
             raise InstallError("Nothing to uninstall.")
@@ -322,14 +444,13 @@ class Installer:
         try:
             for i, rel in enumerate(files, 1):
                 report(i / len(files) * 0.9, f"Removing {rel}")
-                dst = self.game / rel
-                if dst.is_file():
-                    dst.unlink()
-                self._off_path(rel).unlink(missing_ok=True)
-                dirs.add(dst.parent)
-                if rel in backups and Path(backups[rel]).is_file():
-                    shutil.copy2(backups[rel], dst)
-                    notes.append(f"Restored your original {rel}")
+                dirs.add((self.game / rel).parent)
+                if rel.lower() == CONFIG_REL.lower():
+                    (self.game / rel).unlink(missing_ok=True)
+                    continue
+                note = self._remove_mod_file(rel, entries.get(rel))
+                if note:
+                    notes.append(note)
         except PermissionError as exc:
             raise InstallError("A file is in use. Close Portal 2 and SteamVR, then try again.") from exc
 
