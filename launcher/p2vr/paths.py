@@ -4,7 +4,7 @@
 
 * app_dir()       - folder of the exe (or of the source checkout)
 * resource_dir()  - bundled read-only resources (PyInstaller's temp dir when frozen)
-* data_dir()      - writable folder (settings, logs, downloaded mod files)
+* data_dir()      - writable folder (settings, logs, mod files)
 
 The packaged launcher is portable: data_dir() is the `data` folder next to the exe, so deleting the launcher's folder
 removes everything it ever wrote (apart from the mod inside the Portal 2 folder: use REMOVE VR MOD first).
@@ -59,16 +59,15 @@ def data_dir() -> Path:
 
 
 def bundled_mod_dir() -> Path:
-    """Mod files shipped next to the launcher."""
-    # next to the exe, in the PyInstaller bundle, or - in the repository - the shared modfiles/ folder beside launcher/
-    for candidate in (app_dir() / "modfiles", resource_dir() / "modfiles", app_dir().parent / "modfiles"):
-        if candidate.is_dir():
-            return candidate
-    return app_dir() / "modfiles"
+    """Mod files that come with the launcher: data/modfiles in a build, the shared modfiles/ folder in the repository."""
+    if getattr(sys, "frozen", False):
+        return app_dir() / "data" / "modfiles"
+    return app_dir().parent / "modfiles"
 
 
 def downloaded_mod_dir() -> Path:
-    """Mod files fetched by 'Update mod files' (always writable)."""
+    """Where 'Update mod files' puts them. In a build this is the same folder as above, unless that one is read-only
+    and data_dir() fell back to %APPDATA%."""
     return data_dir() / "modfiles"
 
 

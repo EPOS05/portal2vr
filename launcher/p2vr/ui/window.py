@@ -523,7 +523,7 @@ class LauncherWindow:
         self.mod_text = ""
         self._busy_hint = ""
         self._bar_idle = -1
-        self._mod_act: Optional[Tuple[str, str]] = None
+        self._mod_acts: List[Tuple[str, str]] = []
         self._removable = False
         self._build()
         self._center()
@@ -618,11 +618,6 @@ class LauncherWindow:
     def on_switch(self, want_on: bool) -> None:
         self.core.switch(want_on)
 
-    def on_install(self) -> None:
-        act = self.core.install_action()
-        if act:
-            self.core.perform(act[0])
-
     def on_uninstall(self) -> None:
         keep = self.core.settings.keep_vr_settings
         lines = ["This puts Portal 2 back the way it was before the mod.",
@@ -682,17 +677,19 @@ class LauncherWindow:
         play_row = MenuRow("PLAY IN VR", kind="play", enabled=can_touch and st.can_switch_on, click=self.play)
 
         buttons = [[MenuButton("ADVANCED", self.open_advanced)]]
-        # INSTALL and REMOVE share one place: whichever applies. UPDATE / REPAIR come after it, only when needed.
+        # INSTALL / REPAIR only when needed. UPDATE MOD only while the mod is not installed.
         if not busy:                  # while a task runs keep what was there (greyed), so nothing jumps around
-            self._mod_act = core.install_action()
-            self._removable = st.state not in (ModState.NOT_INSTALLED, ModState.NO_SOURCE, ModState.NO_GAME)
-        act = self._mod_act
-        fresh = act is not None and act[0] in ("install", "download")
+            self._mod_acts = [x for x in (core.install_action(), core.update_action()) if x]
+            self._removable = core.mod_in_game()
         if self._removable:
             buttons[0].append(MenuButton("REMOVE VR MOD", self.on_uninstall, can_touch))
-        if act:
-            text = f"{act[0]} vr mod" if fresh else f"{act[0]} mod"
-            buttons[0].append(MenuButton(text.upper(), self.on_install, not running and not busy, primary=True))
+        for action_id, _ in self._mod_acts:
+            if action_id == "update_files":
+                text = "update mod"
+            else:
+                text = f"{action_id} vr mod" if action_id in ("install", "download") else f"{action_id} mod"
+            buttons[0].append(MenuButton(text.upper(), lambda a=action_id: core.perform(a),
+                                         not running and not busy, primary=True))
         lrel = core.latest_launcher
         if core.launcher_update_available() and lrel:
             buttons[0].append(MenuButton("UPDATE LAUNCHER", lambda: open_url(lrel.page or GITHUB_URL), primary=True))
@@ -731,6 +728,9 @@ class LauncherWindow:
             text = ""
             if st.state == ModState.DISABLED:
                 text = "The VR mod is off, so Portal 2 starts normally from Steam. PLAY IN VR switches it back on first."
+            if self.core.mod_in_game() and (self.core.update_available() or
+                                            (st.state == ModState.NEEDS_UPDATE and not st.missing)):
+                text = "To update the mod, press REMOVE VR MOD first. Then update and install it again."
             elif st.state == ModState.NOT_INSTALLED:
                 text = "Install the VR mod to play in VR."
         if self.hint.cget("text") != text:

@@ -8,8 +8,8 @@ import shutil
 # Output:      dist/portal2_vr_launcher/  (a folder: zip it as Portal2VR.zip and attach it to a `launcher-vX.Y.Z` release)
 #
 # A folder build (not one-file) on purpose: a one-file exe unpacks itself into %TEMP% on every start.
-# The current mod files are bundled in the folder (no cost: nothing is unpacked at start). If the mod has been updated
-# since, the launcher uses the newer files it downloaded; the bundle only has to be good enough for a first install.
+# The current mod files are bundled in data/modfiles (no cost: nothing is unpacked at start). A mod update replaces
+# that folder as a whole.
 a = Analysis(
     ['main.py'],
     pathex=[],
@@ -60,9 +60,9 @@ coll = COLLECT(
     name='portal2_vr_launcher',
 )
 
-# What the launcher installs goes next to the exe, not into _internal (where `datas` would put it),
-# so people installing by hand can find it. d3d9.dll comes from building L4D2VR.
-shutil.copytree(os.path.join(SPECPATH, '..', 'modfiles'), os.path.join(coll.name, 'modfiles'))
+# The mod files go in the data folder, the only place the launcher looks for them (not into _internal, where `datas`
+# would put them). d3d9.dll comes from building L4D2VR.
+shutil.copytree(os.path.join(SPECPATH, '..', 'modfiles'), os.path.join(coll.name, 'data', 'modfiles'))
 
 # A release has to carry its licences: ours (GPL v3, mod and launcher) and those of what is built into d3d9.dll.
 shutil.copy(os.path.join(SPECPATH, '..', 'COPYING'), os.path.join(coll.name, 'COPYING'))

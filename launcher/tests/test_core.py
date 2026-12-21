@@ -107,18 +107,18 @@ def test_updating_while_switched_off_keeps_it_off(core, mod_source, game_dir, mo
     assert not (game_dir / "bin" / "d3d9.dll").exists()
 
 
-def test_downloading_an_update_while_switched_off_applies_it(core, mod_source, game_dir, monkeypatch):
+@pytest.mark.parametrize("switched_off", [False, True])
+def test_no_updating_while_the_mod_is_installed(core, monkeypatch, switched_off):
     fake_procs(monkeypatch)
     core.install(); wait(core)
-    core.switch(False); wait(core)
-
-    def fake_download(release, dest, progress=None, cancel=None):
-        (mod_source / "bin" / "openvr_api.dll").write_bytes(b"newer")
-    monkeypatch.setattr("p2vr.core.download_and_stage", fake_download)
-    core.latest_release = type("Release", (), {"tag": "v9.0.0"})()
+    if switched_off:
+        core.switch(False); wait(core)
+    core.latest_release = type("Release", (), {"tag": "v99.0.0"})()
+    assert core.update_action() is None
+    downloaded = []
+    monkeypatch.setattr("p2vr.core.download_and_stage", lambda *a, **k: downloaded.append(a))
     core.update_mod(); wait(core)
-    assert core.status(force=True).state == ModState.DISABLED          # still off...
-    assert (game_dir / "bin" / "openvr_api.dll.vr_off").read_bytes() == b"newer"     # ...but updated
+    assert not downloaded and "Remove the VR mod first" in core.last_message().text
 
 
 def test_install_action_follows_state(core, monkeypatch):
@@ -131,6 +131,38 @@ def test_install_action_follows_state(core, monkeypatch):
     (core.game_dir / "bin" / "d3d9.dll.vr_off").unlink()
     core.invalidate_status()
     assert core.install_action()[0] == "repair"
+
+
+def test_mod_files_can_be_updated_once_the_mod_is_removed(core, game_dir, monkeypatch):
+    fake_procs(monkeypatch)
+    core.latest_release = type("Release", (), {"tag": "v99.0.0"})()
+    core.install(); wait(core)
+    core.uninstall(); wait(core)
+    assert core.install_action()[0] == "install"
+    assert core.update_action()[0] == "update_files"
+
+    downloaded = []
+    monkeypatch.setattr("p2vr.core.download_and_stage", lambda release, dest, progress=None, cancel=None: downloaded.append(dest))
+    assert core.perform("update_files")
+    wait(core)
+    assert downloaded == [paths.data_dir()]
+    assert not (game_dir / "bin" / "d3d9.dll").exists()      # updating the files doesn't install them
+
+
+def test_where_the_mod_files_are(tmp_path, monkeypatch, isolated_data_dir):
+    assert paths.bundled_mod_dir() == paths.app_dir().parent / "modfiles"       # from source: the repository's
+    assert paths.downloaded_mod_dir() == isolated_data_dir / "modfiles"
+
+    monkeypatch.delenv("P2VR_DATA_DIR")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr(paths, "app_dir", lambda: tmp_path / "launcher")
+    assert paths.bundled_mod_dir() == paths.downloaded_mod_dir() == tmp_path / "launcher" / "data" / "modfiles"
+
+    monkeypatch.setattr(paths, "_writable", lambda folder: False)     # read-only install: updates go to %APPDATA%
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "roaming"))
+    assert paths.bundled_mod_dir() == tmp_path / "launcher" / "data" / "modfiles"
+    assert paths.downloaded_mod_dir().is_relative_to(tmp_path / "roaming")
 
 
 def test_refuses_to_touch_files_while_game_runs(core, monkeypatch):

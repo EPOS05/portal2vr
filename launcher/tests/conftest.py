@@ -22,7 +22,7 @@ def isolated_data_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mod_source(tmp_path) -> Path:
-    """A private copy of the bundled mod files so tests can edit them freely."""
+    """A private copy of the repository's mod files so tests can edit them freely."""
     dst = tmp_path / "source"
     shutil.copytree(ROOT.parent / "modfiles", dst)
     return dst

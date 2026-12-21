@@ -33,8 +33,10 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 
 **Playing without VR:** set **VR mod switch** to **Disabled**, then start Portal 2 from Steam as usual.
 
-**Updating:** when a newer mod or launcher is out, an update button appears in the launcher. When replacing the launcher folder
-with a newer one, copy the old `data` folder across to keep your settings and backups.
+**Updating:** when a newer launcher is out, an update button appears in the launcher. UPDATE MOD appears for a newer mod only
+while the mod is not installed: press **REMOVE VR MOD** first, then update and install again. When replacing the launcher folder
+with a newer one, unzip it into a new folder and copy everything in the old `data` folder **except `modfiles`** into the new
+`data` folder to keep your settings and backups.
 
 <details>
 <summary>Manual install (without the launcher)</summary>
@@ -70,9 +72,10 @@ dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
   never overwritten; new options are merged in.
 * **VR mod ON / OFF:** renames the mod's files to `*.vr_off` and back, so Portal 2 starts normally from Steam while it is off.
 * **Updates** (checked on start, or Advanced -> CHECK UPDATES): looks at the GitHub releases of this repository twice. The newest
-  mod release (tag `v0.3.0`, a `.zip` asset) is compared with the `version.json` of the mod files it has and installed when
+  mod release (tag `v0.3.0`, a `.zip` asset) is compared with the `version.json` of the mod files it has and offered when
   newer. The newest launcher release (tag `launcher-v4.0.0`, a `.zip` asset) is compared with the launcher's own version;
-  when newer, an UPDATE LAUNCHER button appears that opens the release page. UPDATE MOD appears the same way. Settings, logs and downloaded files live in the
+  when newer, an UPDATE LAUNCHER button appears that opens the release page. UPDATE MOD appears the same way, only while the
+  mod is not installed, and replaces `data/modfiles` as a whole. Settings, logs and mod files live in the
   `data` folder next to the launcher exe (or in `%APPDATA%\Portal2VRLauncher` if that folder isn't writable).
 
 ```

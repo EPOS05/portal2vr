@@ -26,7 +26,7 @@ from typing import Callable, Deque, Dict, Optional, Tuple
 
 from . import __version__, paths, procs, steam
 from .fsutil import HashCache
-from .installer import InstallError, Installer, ModState, ModStatus
+from .installer import MANIFEST, InstallError, Installer, ModState, ModStatus
 from .settings import DEFAULT_LAUNCH_OPTIONS, Settings
 from .updater import (LAUNCHER_TAG_PREFIX, ReleaseInfo, UpdateError, download_and_stage, fetch_latest_launcher_release,
                       fetch_latest_release, read_version)
@@ -130,7 +130,7 @@ class LauncherCore:
         return Path(p) if p else None
 
     def source_dir(self) -> Path:
-        """Newest of: mod files downloaded by the launcher vs. the ones shipped next to it."""
+        """Newest of: the downloaded mod files vs. the ones that came with the launcher."""
         bundled, downloaded = paths.bundled_mod_dir(), paths.downloaded_mod_dir()
         def valid(d: Path) -> bool:
             return (d / "bin" / "d3d9.dll").is_file()
@@ -160,6 +160,13 @@ class LauncherCore:
 
     def invalidate_status(self) -> None:
         self._status_cache = (0.0, None)
+
+    def mod_in_game(self) -> bool:
+        """Is the mod in the Portal 2 folder (switched on or off)? Its files must not be updated then."""
+        state = self.status().state
+        if state == ModState.NO_SOURCE:          # status can't compare files, but the game folder remembers
+            return bool(self.game_dir and (self.game_dir / MANIFEST).is_file())
+        return state in (ModState.INSTALLED, ModState.DISABLED, ModState.NEEDS_UPDATE)
 
     def update_available(self) -> bool:
         rel = self.latest_release
@@ -324,43 +331,47 @@ class LauncherCore:
         return self.start_task("Checking for updates", lambda: self.check_update_now(), on_done)
 
     def update_mod_now(self) -> None:
-        """Download the newest release and, if the mod was installed, apply it to the game folder."""
+        """Download the newest release. Only while the mod is not in the game folder, so the two can't get out of step."""
+        self.status(force=True)
+        if self.mod_in_game():
+            raise InstallError("Remove the VR mod first, then update.")
         rel = self.latest_release or fetch_latest_release(self.settings.include_prereleases)
         self.latest_release = rel
-        was_installed = self.status(force=True).state in (ModState.INSTALLED, ModState.NEEDS_UPDATE, ModState.DISABLED)
         self.log(f"Downloading mod {rel.tag}...")
         download_and_stage(rel, paths.data_dir(), self._progress, self.cancel_event)
         self.invalidate_status()
         self.log(f"Mod files {rel.tag} downloaded.", "ok")
-        if was_installed and self.game_dir:
-            self.install_now()
 
     def update_mod(self, on_done=None) -> bool:
         return self.start_task("Updating mod", self.update_mod_now, on_done)
 
     # ------------------------------------------------------------------ what the window shows
     def install_action(self) -> Optional[Tuple[str, str]]:
-        """(id, label) of the install-ish button that makes sense now, or None when nothing is needed."""
+        """(id, label) of the install / repair button (or of the first download), None when not needed."""
         if self.busy or not self.game_dir:
             return None
         st = self.status()
         if st.state == ModState.NO_SOURCE:
-            return ("download", "Download mod")
+            return None if self.mod_in_game() else ("download", "Download mod")
         if st.state == ModState.NOT_INSTALLED:
             return ("install", "Install VR mod")
         if st.state == ModState.NEEDS_UPDATE and st.missing:
             return ("repair", "Repair VR mod")
-        if st.state == ModState.NEEDS_UPDATE or self.update_available():
-            return ("update", "Update VR mod")
         return None
+
+    def update_action(self) -> Optional[Tuple[str, str]]:
+        """(id, label) of the button that fetches newer mod files; only while the mod is not installed."""
+        if self.busy or self.mod_in_game() or not self.update_available() or self.status().state == ModState.NO_SOURCE:
+            return None                                   # NO_SOURCE: install_action already offers the download
+        return ("update_files", "Update mod files")
 
     def perform(self, action_id: str) -> bool:
         if action_id == "detect":
             return self.detect_game()
         if action_id in ("install", "repair"):
             return self.install()
-        if action_id in ("download", "update"):
-            return self.update_mod() if (action_id == "download" or self.update_available()) else self.install()
+        if action_id in ("download", "update_files"):
+            return self.update_mod()
         return False
 
     # ------------------------------------------------------------------ launching
