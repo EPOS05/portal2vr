@@ -1,0 +1,40 @@
+# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# SPDX-License-Identifier: GPL-3.0-only
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture(autouse=True)
+def isolated_data_dir(tmp_path, monkeypatch):
+    """Every test gets its own settings/data folder; the real %APPDATA% is never touched."""
+    data = tmp_path / "appdata"
+    monkeypatch.setenv("P2VR_DATA_DIR", str(data))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return data
+
+
+@pytest.fixture
+def mod_source(tmp_path) -> Path:
+    """A private copy of the bundled mod files so tests can edit them freely."""
+    dst = tmp_path / "source"
+    shutil.copytree(ROOT.parent / "modfiles", dst)
+    return dst
+
+
+@pytest.fixture
+def game_dir(tmp_path) -> Path:
+    """A fake Portal 2 install (the bits the launcher cares about)."""
+    g = tmp_path / "Portal 2"
+    (g / "bin").mkdir(parents=True)
+    (g / "portal2").mkdir()
+    (g / "portal2.exe").write_text("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/launched.txt\"\npwd >> \"$(dirname \"$0\")/launched.txt\"\n")
+    os.chmod(g / "portal2.exe", 0o755)
+    (g / "bin" / "engine.dll").write_text("vanilla")
+    return g

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+build/
+dist/
+preview/
+.pytest_cache/
+settings.json

@@ -2,6 +2,8 @@
 #include "openvr.h"
 #include "vector.h"
 #include <chrono>
+#include <atomic>
+#include <string>
 
 #define MAX_STR_LEN 256
 
@@ -9,6 +11,8 @@ class Game;
 class IDirect3DTexture9;
 class IDirect3DSurface9;
 class ITexture;
+
+namespace menu { class SettingsPanel; class SettingsHost; }
 
 
 struct TrackedDevicePoseData 
@@ -36,6 +40,36 @@ public:
 	vr::IVROverlay *m_Overlay = nullptr;
 
 	vr::VROverlayHandle_t m_MainMenuHandle;
+
+	// In-game "VR SETTINGS" panel (menu/settings_panel.h). A small "VR SETTINGS" tab is shown next to the pause / main
+	// menu; pointing at it opens the panel in front of the menu, BACK closes it. Every overlay exists twice (A/B):
+	// new pixels go to the hidden one, which is then shown while the old one is hidden - uploading into a visible
+	// overlay is what made the first version flicker.
+	// The settings panel is several small overlays (see menu/settings_panel.h), each one twice so a new picture is
+	// uploaded to the hidden copy and swapped in without a frame where nothing shows.
+	static constexpr int kSettingsLayerCount = 33;		// = menu::SettingsPanel::kLayerCount (checked in vr_settings.cpp)
+	vr::VROverlayHandle_t m_SettingsHandles[kSettingsLayerCount][2];
+	int m_SettingsFront[kSettingsLayerCount] = {};
+	bool m_SettingsShown[kSettingsLayerCount] = {};		// the layer's overlay is currently shown
+	bool m_SettingsUploaded[kSettingsLayerCount] = {};	// the overlay holds a picture
+	double m_SettingsLastUpload[kSettingsLayerCount] = {};	// seconds, steady clock
+	int m_SettingsFails[kSettingsLayerCount] = {};
+	int m_SettingsUploads = 0;			// pictures sent since the overlays were last made new
+	int m_SettingsUploadsTotal = 0;
+	double m_SettingsMaxUploadMs = 0;		// slowest SetOverlayRaw call so far, in ms
+	vr::HmdMatrix34_t m_SettingsPose = {};
+	vr::ETrackingUniverseOrigin m_SettingsSpace = vr::TrackingUniverseStanding;
+	vr::VROverlayHandle_t m_TabHandles[2] = { vr::k_ulOverlayHandleInvalid, vr::k_ulOverlayHandleInvalid };   // idle / hovered
+	menu::SettingsPanel *m_SettingsPanel = nullptr;
+	menu::SettingsHost *m_SettingsHost = nullptr;
+	bool m_SettingsOpen = false;		// the panel itself is up
+	bool m_SettingsVisible = false;		// the panel is up
+	bool m_SettingsHovered = false;
+	bool m_TabVisible = false;
+	bool m_TabHot = false;
+	std::atomic<long long> m_LastOwnWriteMs{ -1000000 };	// steady-clock ms of the panel's last write to config.txt (file changes right after it are its own)
+	std::atomic<bool> m_SettingsReload{ false };		// config.txt was edited from outside: the panel redraws on the game thread
+	std::atomic<long long> m_OwnConfigWriteStamp{ 0 };	// mtime of the last config.txt the panel wrote itself (no reload needed)
 	//vr::VROverlayHandle_t m_HUDHandle;
 
 	float m_HorizontalOffsetLeft;
@@ -208,6 +242,16 @@ public:
 	void UpdatePosesAndActions();
 	void GetViewParameters();
 	void ProcessMenuInput();
+	void InitSettingsPanel();
+	void UpdateSettingsPanel(bool menuOpen);
+	bool ProcessSettingsInput();
+	void RepositionSettingsPanel();
+	void HideSettingsOverlays();
+	void HideSettingsLayers();
+	void PrepareSettingsLayers();
+	void CreateSettingsLayer(int l);
+	void HideSettingsLayer(int l, bool forgetPicture = true);
+	void UploadSettingsLayers();
 	void ProcessInput();
 	VMatrix VMatrixFromHmdMatrix(const vr::HmdMatrix34_t &hmdMat);
 	vr::HmdMatrix34_t VMatrixToHmdMatrix(const VMatrix &vMat);
@@ -232,4 +276,4 @@ public:
 	void WaitForConfigUpdate();
 	Vector Trace(uint32_t* localPlayer);
 	Vector TraceEye(uint32_t* localPlayer, Vector cameraPos, Vector eyePos, QAngle& eyeAngle);
-};
+};

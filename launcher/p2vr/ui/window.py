@@ -1,0 +1,929 @@
+# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# SPDX-License-Identifier: GPL-3.0-only
+"""The launcher window, drawn the way Portal 2 draws its own menus.
+
+Everything you see in the top part (header, title tab, option rows, grey buttons) is painted on one Tk canvas,
+so it can have what plain Tk widgets can't: the faint grid, the shaded panel edges, the dark bar under the row you
+point at, and the little arrows next to a value. Plain Tk only, no extra packages.
+
+All logic lives in LauncherCore; this file only shows its state and forwards clicks.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import time
+import tkinter as tk
+from dataclasses import dataclass, field
+from pathlib import Path
+from tkinter import filedialog, font as tkfont, messagebox
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .. import GITHUB_URL, __version__, paths
+from ..core import LauncherCore
+from ..installer import ModState
+from ..procs import open_folder, open_url
+from ..settings import DEFAULT_LAUNCH_OPTIONS, Settings
+
+# ------------------------------------------------------------------ the game's look
+BG = "#14181d"            # behind everything, like the dark scene behind the game's menus
+PANEL = "#dedfe0"         # the light panel
+GRID = "#d2d3d4"          # its faint grid
+INK = "#222426"
+INK_DIM = "#787c80"
+BAR = "#3a3a3b"           # the dark bar under the hovered row
+BAR_HOT = "#4a4b4c"
+WHITE = "#fafafa"
+TEXT = "#eef0f2"
+MUTED = "#8b9197"
+TEAL = "#2aa3c8"          # the blue of the figure in the Portal 2 logo
+GREEN = "#2e9e62"
+AMBER = "#d99a1c"
+RED = "#d6453a"
+GREY = "#9a9ea2"
+
+POLL_MS = 250
+MARQUEE_MS = 110       # speed of long values scrolling while pointed at
+
+
+def _load_fonts() -> str:
+    """The game's menu font look (Barlow Semi Condensed, bundled, OFL). Falls back to the system font."""
+    fallback = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+    if os.name != "nt":
+        return "Barlow Semi Condensed"        # used if the user installed it; Tk falls back by itself otherwise
+    try:
+        gdi = ctypes.windll.gdi32                                    # type: ignore[attr-defined]
+        added = 0
+        for name in ("Regular", "Bold"):
+            f = paths.resource("assets", "fonts", f"BarlowSemiCondensed-{name}.ttf")
+            if f.is_file():
+                added += gdi.AddFontResourceExW(str(f), 0x10, 0)      # FR_PRIVATE: only for this process
+        return "Barlow Semi Condensed" if added else fallback
+    except Exception:
+        return fallback
+
+
+FONT = _load_fonts()
+
+
+def enable_dpi_awareness() -> None:
+    """Without this Windows bitmap-scales the window on 125%+ displays, which looks blurry."""
+    if os.name != "nt":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)          # type: ignore[attr-defined]
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()           # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+def mix(a: str, b: str, t: float) -> str:
+    t = max(0.0, min(1.0, t))
+    ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(ca, cb))
+
+
+# ------------------------------------------------------------------ the menu canvas
+@dataclass
+class MenuRow:
+    label: str
+    kind: str = "info"                 # info | toggle | play | entry
+    value: str = ""
+    dot: Optional[str] = None          # coloured square before the value (status)
+    on: Optional[bool] = None          # toggle: current value, None = not available
+    enabled: bool = True
+    click: Optional[Callable[[], None]] = None
+    buttons: List[Tuple[str, Callable[[], None], bool]] = field(default_factory=list)   # small grey buttons at the right
+    sub: str = ""                      # entry: a line of help under the label
+    widget: Optional[tk.Widget] = None  # entry: the widget placed in the row
+
+
+@dataclass
+class MenuButton:
+    text: str
+    command: Callable[[], None]
+    enabled: bool = True
+    primary: bool = False
+
+
+class GameMenu(tk.Canvas):
+    """Header + title tab + option rows + grey buttons, all painted like Portal 2's own menu.
+
+    Two rules keep it calm and clickable:
+    * Every row and button is its own group of canvas items. Pointing at something or pressing it repaints only that
+      group, never the whole canvas (a full repaint flickers on Windows and made the Advanced dialog's entry flash).
+    * Hit keys only depend on positions ("row", 2) / ("btn", line, index), never on objects that are rebuilt on every
+      status refresh. Otherwise a refresh landing between press and release made the click vanish.
+    """
+
+    def __init__(self, parent: tk.Misc, width: int, scale: float, title: str,
+                 header: Optional[Callable[["GameMenu", int], int]] = None) -> None:
+        super().__init__(parent, width=width, height=10, bg=BG, highlightthickness=0, bd=0)
+        self.S = scale
+        self.W = width
+        self.title = title
+        self.header = header
+        self.rows: List[MenuRow] = []
+        self.button_rows: List[List[MenuButton]] = []
+        self._hits: List[Tuple[Tuple, Tuple[int, int, int, int]]] = []
+        self._geo: Dict[int, Tuple[int, int]] = {}                  # row index -> (top, height)
+        self._bspec: Dict[Tuple, Tuple[int, int, int, int]] = {}    # button key -> (x, y, w, h)
+        self._value_right: Dict[int, int] = {}
+        self._x0 = self._x1 = self._pad = 0
+        self._hot: Optional[Tuple] = None
+        self._mq_row: Optional[int] = None      # row under the pointer (info rows too): long values scroll while pointed at
+        self._mq_ticks = 0
+        self._mq_job = None
+        self._down: Optional[Tuple] = None
+        self._struct: object = None
+        self._rsig: List[object] = []
+        self._bsig: Dict[Tuple, object] = {}
+        self._placed: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
+        self._height = 0
+
+        px = self.px
+        self.f_row = tkfont.Font(family=FONT, size=-px(23))
+        self.f_bold = tkfont.Font(family=FONT, size=-px(23), weight="bold")
+        self.f_title = tkfont.Font(family=FONT, size=-px(34), weight="bold")
+        self.f_play = tkfont.Font(family=FONT, size=-px(30), weight="bold")
+        self.f_btn = tkfont.Font(family=FONT, size=-px(18), weight="bold")
+        self.f_small = tkfont.Font(family=FONT, size=-px(17))
+
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: (self._set_hot(None), self._set_marquee_row(None)))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def px(self, v: float) -> int:
+        return int(round(v * self.S))
+
+    @staticmethod
+    def _tag(key: Tuple) -> str:
+        return "e_" + "_".join(str(k) for k in key)
+
+    # ------------------------------------------------------------ state
+    def set(self, rows: List[MenuRow], button_rows: List[List[MenuButton]]) -> None:
+        self.rows, self.button_rows = rows, button_rows
+        struct = (tuple((r.kind, id(r.widget) if r.widget else 0, tuple(b[0] for b in r.buttons)) for r in rows),
+                  tuple(tuple((b.text, b.primary) for b in br) for br in button_rows))
+        rsig = [(r.label, r.value, r.dot, r.on, r.enabled, r.sub, r.click is not None, tuple(b[2] for b in r.buttons))
+                for r in rows]
+        bsig = {("btn", li, k): b.enabled for li, br in enumerate(button_rows) for k, b in enumerate(br)}
+
+        if struct != self._struct:
+            self._struct, self._rsig, self._bsig = struct, rsig, bsig
+            self._draw()
+            return
+        # same layout: repaint only what changed
+        for i, sg in enumerate(rsig):
+            if sg != self._rsig[i]:
+                self._paint_row(i)
+        for key, sg in bsig.items():
+            if sg != self._bsig.get(key):
+                self._paint_button(key)
+        self._rsig, self._bsig = rsig, bsig
+
+    def fit(self, text: str, fnt: tkfont.Font, max_w: int) -> str:
+        """Shortens the middle of `text` with ... until it fits."""
+        if fnt.measure(text) <= max_w or len(text) < 8:
+            return text
+        keep = len(text)
+        while keep > 6 and fnt.measure(text[:keep // 3] + "..." + text[-(keep - keep // 3):]) > max_w:
+            keep -= 1
+        return text[:keep // 3] + "..." + text[-(keep - keep // 3):]
+
+    # what a key does right now (looked up live, so a refresh never leaves a stale callback behind)
+    def _cmd(self, key: Tuple) -> Optional[Callable[[], None]]:
+        try:
+            if key[0] == "row":
+                r = self.rows[key[1]]
+                return r.click if (r.click is not None and r.enabled and r.kind != "info") else None
+            if key[0] == "rowbtn":
+                _, cmd, en = self.rows[key[1]].buttons[key[2]]
+                return cmd if en else None
+            if key[0] == "btn":
+                b = self.button_rows[key[1]][key[2]]
+                return b.command if b.enabled else None
+        except IndexError:
+            pass
+        return None
+
+    # ------------------------------------------------------------ drawing
+    def _panel(self, x0: int, y0: int, x1: int, y1: int) -> None:
+        """A game panel: light grey, a faint 150 px grid, shaded towards its edges."""
+        px = self.px
+        self.create_rectangle(x0, y0, x1, y1, fill=PANEL, outline="")
+        g = px(150)
+        for gx in range(x0 + g, x1 - 1, g):
+            self.create_line(gx, y0, gx, y1, fill=GRID)
+        for gy in range(y0 + g, y1 - 1, g):
+            self.create_line(x0, gy, x1, gy, fill=GRID)
+        depth = px(20)
+        for i in range(depth):
+            t = 1 - i / depth
+            self.create_rectangle(x0 + i, y0 + i, x1 - i - 1, y1 - i - 1, outline=mix(PANEL, "#000000", 0.30 * t * t), fill="")
+
+    def _arrow(self, cx: int, cy: int, right: bool, color: str, tag: str) -> None:
+        s = self.px(8)
+        if right:
+            self.create_polygon(cx - s // 2, cy - s, cx - s // 2, cy + s, cx + s, cy, fill=color, outline="", tags=tag)
+        else:
+            self.create_polygon(cx + s // 2, cy - s, cx + s // 2, cy + s, cx - s, cy, fill=color, outline="", tags=tag)
+
+    def _paint_button(self, key: Tuple) -> None:
+        """A small grey bordered button like BACK / USE DEFAULTS."""
+        spec = self._bspec.get(key)
+        if spec is None:
+            return
+        x, y, w, h = spec
+        if key[0] == "rowbtn":
+            text, _, enabled = self.rows[key[1]].buttons[key[2]]
+            primary = False
+        else:
+            b = self.button_rows[key[1]][key[2]]
+            text, enabled, primary = b.text, b.enabled, b.primary
+        tag = self._tag(key)
+        self.delete(tag)
+        hot, down = self._hot == key and enabled, self._down == key and self._hot == key and enabled
+        if not enabled:
+            top, bot, ink = "#c9cbcd", "#b4b6b8", "#85898d"
+        elif down:
+            top, bot, ink = "#969a9c", "#b0b2b4", INK
+        elif primary:
+            top, bot, ink = ("#5fc3e0", "#2f9ec4", "#06222c") if hot else ("#4db6d6", "#2289ae", "#06222c")
+        elif hot:
+            top, bot, ink = "#f6f7f8", "#cecfd2", INK
+        else:
+            top, bot, ink = "#d6d8da", "#a8aaac", INK
+        for j in range(max(1, h)):
+            self.create_line(x, y + j, x + w, y + j, fill=mix(top, bot, j / max(1, h)), tags=tag)
+        self.create_rectangle(x, y, x + w, y + h, outline="#343638", width=2, fill="", tags=tag)
+        self.create_text(x + w // 2, y + h // 2, text=text, font=self.f_btn, fill=ink, tags=tag)
+
+    def _paint_row(self, i: int) -> None:
+        px = self.px
+        r = self.rows[i]
+        ry, h = self._geo[i]
+        x0, x1, pad = self._x0, self._x1, self._pad
+        key = ("row", i)
+        tag = self._tag(key)
+        self.delete(tag)
+        cy = ry + h // 2
+        right = x1 - pad - px(4)
+        hot = self._cmd(key) is not None and self._hot == key
+
+        if r.kind == "play":
+            if not r.enabled:
+                bg, fg = "#a9acaf", "#e2e4e5"
+            else:
+                bg, fg = (BAR_HOT if hot else BAR), WHITE
+            self.create_rectangle(x0, ry, x1, ry + h, fill=bg, outline="", tags=tag)
+            if r.enabled:
+                self.create_rectangle(x0, ry, x0 + px(6), ry + h, fill=TEAL, outline="", tags=tag)
+            self.create_text(x0 + pad + px(8), cy, text=r.label, font=self.f_play, fill=fg, anchor="w", tags=tag)
+            self._arrow(right - px(6), cy, True, fg, tag)
+            return
+
+        if hot:
+            self.create_rectangle(x0, ry, x1, ry + h, fill=BAR, outline="", tags=tag)
+        elif i < len(self.rows) - 1 and self.rows[i + 1].kind != "play":
+            self.create_line(x0, ry + h - 1, x1, ry + h - 1, fill=mix(PANEL, "#000000", 0.09), tags=tag)
+        ink = WHITE if hot else (INK if r.enabled else "#9a9ea2")
+
+        if r.kind == "entry":
+            self.create_text(x0 + pad, ry + px(18), text=r.label, font=self.f_row, fill=INK, anchor="w", tags=tag)
+            room = (x1 - pad) - (x0 + pad + self.f_row.measure(r.label) + px(28))
+            self.create_text(x1 - pad, ry + px(18), text=self.fit(r.sub, self.f_small, max(px(40), room)), font=self.f_small,
+                             fill=INK_DIM, anchor="e", tags=tag)
+            return
+
+        value_right = self._value_right.get(i, right)
+        label = self.fit(r.label, self.f_row, value_right - (x0 + pad) - px(16)) if r.buttons else r.label   # never run under the buttons
+        self.create_text(x0 + pad, cy, text=label, font=self.f_row, fill=ink, anchor="w", tags=tag)
+
+        if r.kind == "toggle":
+            text = "-" if r.on is None else ("Enabled" if r.on else "Disabled")
+            if hot:
+                # like the game: the value moves into the middle of its cell with an arrow on each side
+                centre = value_right - px(104)
+                self.create_text(centre, cy, text=text, font=self.f_row, fill=WHITE, anchor="center", tags=tag)
+                self._arrow(value_right - px(200), cy, False, WHITE, tag)
+                self._arrow(value_right - px(8), cy, True, WHITE, tag)
+            else:
+                # idle: plain right aligned value, no arrows
+                self.create_text(value_right, cy, text=text, font=self.f_row, fill=ink, anchor="e", tags=tag)
+        else:
+            room = max(px(60), value_right - (x0 + pad + self.f_row.measure(r.label) + px(36)) - px(20))
+            if self._mq_row == i and self.f_row.measure(r.value) > room:
+                text = self._marquee_window(r.value, room)
+                self.create_text(value_right - room, cy, text=text, font=self.f_row, fill=ink, anchor="w", tags=tag)
+                left = value_right - room
+            else:
+                text = self.fit(r.value, self.f_row, room)
+                self.create_text(value_right, cy, text=text, font=self.f_row, fill=ink, anchor="e", tags=tag)
+                left = value_right - self.f_row.measure(text)
+            if r.dot:
+                tx = left - px(20)
+                d = px(11)
+                self.create_rectangle(tx - d, cy - d // 2, tx, cy + d // 2 + 1, fill=r.dot, outline="", tags=tag)
+
+        # the row's own small buttons sit on top of it
+        for j in range(len(r.buttons)):
+            self._paint_button(("rowbtn", i, j))
+
+    def _draw(self) -> None:
+        """Lays everything out and paints it. Only needed when the set of rows / buttons changes."""
+        px = self.px
+        self.delete("all")
+        self._hits, self._geo, self._bspec, self._value_right = [], {}, {}, {}
+        margin, pad = px(34), px(18)
+
+        y = 0
+        if self.header:
+            y = self.header(self, margin)
+
+        # title tab on top of the panel
+        tab_h = px(52)
+        tab_w = self.f_title.measure(self.title) + px(40)
+        x0, x1 = margin, self.W - margin
+        panel_y0 = y + tab_h
+        self._x0, self._x1, self._pad = x0, x1, pad
+
+        heights = [px(96) if r.kind == "entry" else px(70) if r.kind == "play" else px(50) for r in self.rows]
+        panel_y1 = panel_y0 + sum(heights) + px(20)
+
+        self._panel(x0, panel_y0, x1, panel_y1)
+        self._panel(x0, y, x0 + tab_w, panel_y0 + 1)
+        self.create_text(x0 + px(20), y + tab_h // 2 + px(1), text=self.title, font=self.f_title, fill=INK, anchor="w")
+
+        # geometry of rows and their buttons (and where the entry widgets go)
+        wanted: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
+        ry = panel_y0 + px(10)
+        for i, r in enumerate(self.rows):
+            h = heights[i]
+            cy = ry + h // 2
+            right = x1 - pad - px(4)
+            self._geo[i] = (ry, h)
+            if r.kind != "info":
+                self._hits.append((("row", i), (x0, ry, x1, ry + h)))
+            if r.kind == "entry":
+                if r.widget is not None:
+                    wanted[r.widget] = (x0 + pad, ry + px(38), x1 - x0 - 2 * pad, px(40))
+            elif r.kind != "play":
+                bx = right
+                for j in range(len(r.buttons) - 1, -1, -1):
+                    bw = self.f_btn.measure(r.buttons[j][0]) + px(40)
+                    bx -= bw
+                    self._bspec[("rowbtn", i, j)] = (bx, cy - px(17), bw, px(34))
+                    self._hits.append((("rowbtn", i, j), (bx, cy - px(17), bx + bw, cy + px(17))))
+                    bx -= px(8)
+                self._value_right[i] = bx + px(8) - px(12) if r.buttons else right
+            ry += h
+
+        # grey buttons under the panel, like BACK / USE DEFAULTS
+        by = panel_y1 + px(18)
+        for li, line in enumerate(self.button_rows):
+            bx = x0
+            # tighter padding and gaps when many buttons share the line, so they stay side by side
+            gap = px(10) if len(line) > 3 else px(14)
+            spare = (x1 - x0) - sum(self.f_btn.measure(b.text) for b in line) - gap * (len(line) - 1)
+            extra = max(px(14), min(px(40), spare // max(1, len(line))))
+            for k, b in enumerate(line):
+                bw = self.f_btn.measure(b.text) + extra
+                if bx > x0 and bx + bw > x1:                 # a wider font than expected: wrap instead of clipping
+                    bx = x0
+                    by += px(38) + px(12)
+                self._bspec[("btn", li, k)] = (bx, by, bw, px(38))
+                self._hits.append((("btn", li, k), (bx, by, bx + bw, by + px(38))))
+                bx += bw + gap
+            by += px(38) + px(12)
+
+        for i in range(len(self.rows)):
+            self._paint_row(i)
+        for key in [k for k in self._bspec if k[0] == "btn"]:
+            self._paint_button(key)
+
+        # entry widgets: only touch them when they really have to move (re-placing one makes it flash)
+        for w in [w for w in self._placed if w not in wanted]:
+            w.place_forget()
+            del self._placed[w]
+        for w, g in wanted.items():
+            if self._placed.get(w) != g:
+                w.place(x=g[0], y=g[1], width=g[2], height=g[3])
+                self._placed[w] = g
+
+        if by + px(2) != self._height:
+            self._height = by + px(2)
+            self.configure(height=self._height)
+
+    # ------------------------------------------------------------ pointer
+    def _at(self, x: int, y: int) -> Optional[Tuple]:
+        for key, (x0, y0, x1, y1) in reversed(self._hits):      # buttons come after their row, so they win
+            if x0 <= x < x1 and y0 <= y < y1 and self._cmd(key) is not None:
+                return key
+        return None
+
+    def _repaint(self, key: Optional[Tuple]) -> None:
+        if key is None:
+            return
+        if key[0] == "row":
+            if key[1] in self._geo and key[1] < len(self.rows):
+                self._paint_row(key[1])
+        elif key in self._bspec:
+            self._paint_button(key)
+
+    def _set_hot(self, key: Optional[Tuple]) -> None:
+        if key != self._hot:
+            old, self._hot = self._hot, key
+            self._repaint(old)
+            self._repaint(key)
+            self.configure(cursor="hand2" if key else "arrow")
+
+    def _motion(self, e) -> None:
+        self._set_hot(self._at(e.x, e.y))
+        self._set_marquee_row(next((i for i, (ry, h) in self._geo.items() if ry <= e.y < ry + h), None))
+
+    # ------------------------------------------------------------ scrolling long values
+    def _value_room(self, i: int) -> int:
+        """Width available for the value text of row i."""
+        px = self.px
+        r = self.rows[i]
+        value_right = self._value_right.get(i, self._x1 - self._pad - px(4))
+        return max(px(60), value_right - (self._x0 + self._pad + self.f_row.measure(r.label) + px(36)) - px(20))
+
+    def _truncated(self, i: int) -> bool:
+        r = self.rows[i]
+        return r.kind not in ("toggle", "entry", "play") and self.f_row.measure(r.value) > self._value_room(i)
+
+    def _set_marquee_row(self, i: Optional[int]) -> None:
+        if i == self._mq_row:
+            return
+        old, self._mq_row, self._mq_ticks = self._mq_row, i, 0
+        if old is not None and old < len(self.rows):
+            self._paint_row(old)
+        if i is not None and i < len(self.rows) and self._truncated(i):
+            self._paint_row(i)
+            if self._mq_job is None:
+                self._mq_job = self.after(MARQUEE_MS, self._mq_step)
+
+    def _mq_step(self) -> None:
+        self._mq_job = None
+        i = self._mq_row
+        if i is None or i >= len(self.rows) or not self._truncated(i):
+            return
+        self._mq_ticks += 1
+        self._paint_row(i)
+        self._mq_job = self.after(MARQUEE_MS, self._mq_step)
+
+    def _marquee_window(self, text: str, room: int) -> str:
+        """The part of `text` shown now: waits, slides left one character per tick, waits at the end, starts over."""
+        offsets = 0
+        while offsets < len(text) - 1 and self.f_row.measure(text[offsets:]) > room:
+            offsets += 1
+        pause = 10
+        cycle = pause + offsets + pause
+        step = self._mq_ticks % cycle
+        off = 0 if step < pause else min(offsets, step - pause)
+        s = text[off:]
+        while len(s) > 1 and self.f_row.measure(s) > room:
+            s = s[:-1]
+        return s
+
+    def _press(self, e) -> None:
+        key = self._at(e.x, e.y)
+        self._down = key
+        self._set_hot(key)
+        self._repaint(key)
+
+    def _release(self, e) -> None:
+        key, self._down = self._down, None
+        hit = self._at(e.x, e.y)
+        self._repaint(key)
+        if key is not None and key == hit:
+            cmd = self._cmd(key)
+            if cmd:
+                cmd()
+
+
+# ------------------------------------------------------------------ main window
+class LauncherWindow:
+    def __init__(self, core: LauncherCore) -> None:
+        enable_dpi_awareness()
+        self.core = core
+        self.root = tk.Tk()
+        self.root.title(f"Portal 2 VR Launcher {__version__}")
+        self.root.configure(bg=BG)
+        self.root.resizable(False, False)
+        self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
+        self._set_icon()
+        self._log_seen = 0
+        self.mod_text = ""
+        self._busy_hint = ""
+        self._bar_idle = -1
+        self._mod_act: Optional[Tuple[str, str]] = None
+        self._removable = False
+        self._build()
+        self._center()
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def px(self, v: float) -> int:
+        return int(round(v * self.scale))
+
+    # ------------------------------------------------------------------ layout
+    def _build(self) -> None:
+        px = self.px
+        root = self.root
+        self.width = px(720)
+        self.pad = px(34)
+
+        self.menu = GameMenu(root, self.width, self.scale, "STATUS", header=self._draw_header)
+        self.menu.pack(fill="x")
+
+        self.hint = tk.Label(root, text="", bg=BG, fg=TEXT, font=(FONT, -px(19)), wraplength=self.width - 2 * self.pad,
+                             justify="left", anchor="w", height=2)
+        self.hint.pack(fill="x", padx=self.pad, pady=(px(4), 0))
+
+        self.bar = tk.Canvas(root, height=px(4), bg=BG, highlightthickness=0)
+        self.bar.pack(fill="x", padx=self.pad, pady=(px(8), 0))
+
+        tk.Label(root, text="VR SETTINGS ARE IN THE GAME", bg=BG, fg=TEXT, font=(FONT, -px(18), "bold")).pack(anchor="w", padx=self.pad, pady=(px(20), 0))
+        tk.Label(root, text="Open Portal 2's pause menu in VR and point at the VR SETTINGS tab that appears next to it.",
+                 bg=BG, fg=MUTED, font=(FONT, -px(17)), wraplength=self.width - 2 * self.pad, justify="left",
+                 anchor="w").pack(fill="x", padx=self.pad, pady=(px(2), 0))
+
+        self.log = tk.Text(root, height=5, bg=BG, fg=MUTED, relief="flat", font=("Consolas" if os.name == "nt" else "DejaVu Sans Mono", -px(12)),
+                           highlightthickness=0, wrap="word", state="disabled", cursor="arrow", padx=0, pady=0)
+        self.log.pack(fill="x", padx=self.pad, pady=(px(14), px(22)))
+        for tag, color in (("ok", "#5fd394"), ("warn", "#f0b84a"), ("error", "#ff7a6e"), ("info", MUTED)):
+            self.log.tag_configure(tag, foreground=color)
+
+        self.refresh()
+        root.update_idletasks()
+
+    def _draw_header(self, c: GameMenu, margin: int) -> int:
+        """Icon + wordmark at the top left, like the logo above the game's menus."""
+        px = self.px
+        top = px(24)
+        x = margin
+        try:
+            if not hasattr(self, "_logo"):
+                # pre-scaled copies: Tk can only shrink by dropping pixels, which leaves jagged edges
+                size = min((76, 95, 114, 133, 152), key=lambda n: abs(n - px(76)))
+                self._logo = tk.PhotoImage(file=str(paths.resource("imgs", f"logo-{size}.png")))
+            c.create_image(x, top, image=self._logo, anchor="nw")
+            x += self._logo.width() + px(18)
+        except Exception:
+            pass
+        c.create_text(x, top + px(30), text="PORTAL 2 VR", font=tkfont.Font(family=FONT, size=-px(48), weight="bold"), fill=TEXT, anchor="w")
+        c.create_text(x + px(2), top + px(64), text=f"LAUNCHER {__version__}" + ("  -  NEW VERSION AVAILABLE" if self.core.launcher_update_available() else ""), font=c.f_btn, fill=MUTED, anchor="w")
+        c.create_rectangle(x, top + px(80), x + px(48), top + px(83), fill=TEAL, outline="")
+        return top + px(100)
+
+    def _center(self) -> None:
+        self.root.update_idletasks()
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.root.geometry(f"+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
+
+    def _set_icon(self) -> None:
+        try:
+            if os.name == "nt":
+                ico = paths.resource("icon.ico")
+                if ico.is_file():
+                    self.root.iconbitmap(default=str(ico))      # default: the dialogs get it too
+            else:
+                self._icon_img = tk.PhotoImage(file=str(paths.resource("imgs", "icon.png")))
+                self.root.iconphoto(True, self._icon_img)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ actions
+    def core_detect(self) -> None:
+        self.core.detect_game()
+
+    def browse(self) -> None:
+        start = self.core.settings.portal2_path or str(Path.home())
+        chosen = filedialog.askdirectory(title="Select your Portal 2 folder (the one with portal2.exe)", initialdir=start)
+        if chosen:
+            ok, msg = self.core.set_game_path(chosen)
+            if not ok:
+                messagebox.showwarning("Portal 2 VR Launcher", msg)
+
+    def play(self) -> None:
+        self.core.play()
+
+    def on_switch(self, want_on: bool) -> None:
+        self.core.switch(want_on)
+
+    def on_install(self) -> None:
+        act = self.core.install_action()
+        if act:
+            self.core.perform(act[0])
+
+    def on_uninstall(self) -> None:
+        keep = self.core.settings.keep_vr_settings
+        lines = ["This puts Portal 2 back the way it was before the mod.",
+                 "Your VR settings are kept and come back if you install again." if keep
+                 else "Your VR settings are deleted too (see Advanced to change this).",
+                 "To just play without VR, switch the VR mod off instead."]
+        if ConfirmDialog(self, "REMOVE VR MOD", lines, "REMOVE").ask():
+            self.core.uninstall(keep)
+
+    def open_advanced(self) -> None:
+        AdvancedDialog(self)
+
+    def update_found(self) -> bool:
+        c = self.core
+        return (c.latest_release is not None and c.update_available()) or c.launcher_update_available()
+
+    def bring_to_front(self) -> None:
+        """Put the main window on top, where the update button is."""
+        root = self.root
+        root.deiconify()
+        root.lift()
+        root.attributes("-topmost", True)      # Windows ignores a plain lift() when another program is in front
+        root.attributes("-topmost", False)
+        root.focus_force()
+
+    def close(self) -> None:
+        self.core.shutdown()
+        self.root.destroy()
+
+    # ------------------------------------------------------------------ refresh
+    def refresh(self) -> None:
+        core = self.core
+        st = core.status()
+        procs = core.procs
+        busy = bool(core.busy)
+        game_ok = bool(core.game_dir) and st.state != ModState.NO_GAME
+        running = procs.get("portal2", False)
+        steamvr = bool(procs.get("steamvr"))
+
+        installed = st.state in (ModState.INSTALLED, ModState.DISABLED) or (st.state == ModState.NEEDS_UPDATE and not st.missing)
+        can_touch = game_ok and not busy and not running
+        mod_color, mod_text = self._mod_line(st)
+        self.mod_text = mod_text
+
+        if not game_ok:
+            game_row = MenuRow("Portal 2", value="Not found", dot=RED)
+        else:
+            game_row = MenuRow("Portal 2", value=str(core.game_dir) + ("   (running)" if running else ""), dot=GREEN)
+        game_row.buttons = [("FIND", self.core_detect, not busy), ("BROWSE", self.browse, not busy)]
+
+        mod_row = MenuRow("VR mod", value=mod_text, dot=mod_color)
+        switch_on: Optional[bool] = None if not installed else st.state != ModState.DISABLED
+        switch_row = MenuRow("VR mod switch", kind="toggle", on=switch_on, enabled=can_touch and installed,
+                             click=(lambda: self.on_switch(not switch_on)) if switch_on is not None else None)
+
+        vr_row = MenuRow("SteamVR", value="Running" if steamvr else "Not running", dot=GREEN if steamvr else GREY)
+        play_row = MenuRow("PLAY IN VR", kind="play", enabled=can_touch and st.can_switch_on, click=self.play)
+
+        buttons = [[MenuButton("ADVANCED", self.open_advanced)]]
+        # INSTALL and REMOVE share one place: whichever applies. UPDATE / REPAIR come after it, only when needed.
+        if not busy:                  # while a task runs keep what was there (greyed), so nothing jumps around
+            self._mod_act = core.install_action()
+            self._removable = st.state not in (ModState.NOT_INSTALLED, ModState.NO_SOURCE, ModState.NO_GAME)
+        act = self._mod_act
+        fresh = act is not None and act[0] in ("install", "download")
+        if self._removable:
+            buttons[0].append(MenuButton("REMOVE VR MOD", self.on_uninstall, can_touch))
+        if act:
+            text = f"{act[0]} vr mod" if fresh else f"{act[0]} mod"
+            buttons[0].append(MenuButton(text.upper(), self.on_install, not running and not busy, primary=True))
+        lrel = core.latest_launcher
+        if core.launcher_update_available() and lrel:
+            buttons[0].append(MenuButton("UPDATE LAUNCHER", lambda: open_url(lrel.page or GITHUB_URL), primary=True))
+        self.menu.set([game_row, mod_row, vr_row, switch_row, play_row], buttons)     # PLAY is always the last row
+
+        self._set_hint(st, game_ok, running, busy)
+        self._draw_bar(busy)
+        self._sync_log()
+
+    def _mod_line(self, st) -> Tuple[str, str]:
+        core = self.core
+        newer = f"  -  update available ({core.latest_release.tag})" if core.update_available() and core.latest_release else ""
+        v = st.installed_version or st.source_version or ""
+        if st.state == ModState.INSTALLED:
+            return GREEN, f"Installed {v}".strip() + newer
+        if st.state == ModState.DISABLED:
+            return GREY, f"Installed {v}".strip() + newer
+        if st.state == ModState.NEEDS_UPDATE:
+            if st.missing:
+                return AMBER, "Needs repair - some files are missing"
+            return AMBER, "An older version is installed" + newer
+        if st.state == ModState.NOT_INSTALLED:
+            return AMBER, "Not installed" + newer
+        if st.state == ModState.NO_SOURCE:
+            return RED, "Not downloaded yet"
+        return GREY, "-"
+
+    def _set_hint(self, st, game_ok: bool, running: bool, busy: bool) -> None:
+        if busy:
+            text = self.core.progress_text or self.core.busy or ""
+        elif not game_ok:
+            text = "Start by pointing the launcher at your Portal 2 folder."
+        elif running:
+            text = "Portal 2 is running. Close it to switch the VR mod on or off."
+        else:
+            text = ""
+            if st.state == ModState.DISABLED:
+                text = "The VR mod is off, so Portal 2 starts normally from Steam. PLAY IN VR switches it back on first."
+            elif st.state == ModState.NOT_INSTALLED:
+                text = "Install the VR mod to play in VR."
+        if self.hint.cget("text") != text:
+            self.hint.configure(text=text)
+
+    def _draw_bar(self, busy: bool) -> None:
+        w = self.bar.winfo_width()
+        if not busy and self._bar_idle == w:
+            return                                   # nothing moving: leave the strip alone
+        self._bar_idle = -1 if busy else w
+        self.bar.delete("all")
+        h = self.px(4)
+        self.bar.create_rectangle(0, 0, w, h, fill="#262b31", outline="")
+        if not busy:
+            return
+        frac = self.core.progress
+        if frac is not None:
+            self.bar.create_rectangle(0, 0, int(w * max(0.02, min(1.0, frac))), h, fill=TEAL, outline="")
+        else:
+            t = (time.monotonic() * 0.9) % 1.0
+            x = int((w + 120) * t) - 120
+            self.bar.create_rectangle(max(0, x), 0, min(w, x + 120), h, fill=TEAL, outline="")
+
+    def _sync_log(self) -> None:
+        core = self.core
+        if core.log_version == self._log_seen:
+            return
+        self._log_seen = core.log_version
+        with core._lock:
+            lines = list(core.log_lines)[-60:]
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        for line in lines:
+            stamp = time.strftime("%H:%M", time.localtime(line.ts))
+            self.log.insert("end", f"{stamp}  {line.text}\n", line.level if line.level in ("ok", "warn", "error") else "info")
+        self.log.configure(state="disabled")
+        self.log.see("end")
+
+    # ------------------------------------------------------------------ run
+    def run(self) -> None:
+        core = self.core
+        core.start_monitor()
+        core.refresh_procs()
+        announce = core.settings.check_updates_on_start and core.check_update()
+
+        def tick() -> None:
+            nonlocal announce
+            try:
+                self.refresh()
+                if announce and not core.busy:          # the check on start just finished: once only
+                    announce = False
+                    if self.update_found() and not core.procs.get("portal2"):
+                        self.bring_to_front()
+            except tk.TclError:
+                return
+            self.root.after(POLL_MS if not core.busy else 60, tick)
+
+        self.root.after(50, tick)
+        self.root.mainloop()
+
+
+class AdvancedDialog:
+    """Launch options and a few switches that almost nobody needs - same menu look as the main window."""
+
+    def __init__(self, win: LauncherWindow) -> None:
+        self.win, self.core = win, win.core
+        top = self.top = tk.Toplevel(win.root)
+        top.title("Advanced")
+        top.configure(bg=BG)
+        top.resizable(False, False)
+        top.transient(win.root)
+        s = self.core.settings
+        px = win.px
+
+        self.vals: Dict[str, bool] = {"steam": s.launch_mode == "steam", "check": s.check_updates_on_start,
+                                      "pre": s.include_prereleases, "keep": s.keep_vr_settings}
+        self.menu = GameMenu(top, px(760), win.scale, "ADVANCED", header=lambda c, m: px(18))
+        self.menu.pack()
+        self.entry = tk.Entry(self.menu, bg="#ffffff", fg=INK, insertbackground=INK, relief="flat", font=(FONT, -px(21)),
+                              highlightthickness=1, highlightbackground="#b9bbbd", highlightcolor=TEAL)
+        self.entry.insert(0, s.launch_options)
+        self._checked = False       # CHECK UPDATES was pressed: the button shows the result
+        self._render()
+
+        top.update_idletasks()
+        x = win.root.winfo_rootx() + (win.root.winfo_width() - top.winfo_reqwidth()) // 2
+        top.geometry(f"+{max(0, x)}+{win.root.winfo_rooty() + 40}")
+        top.grab_set()
+
+    def _toggle(self, key: str, label: str) -> MenuRow:
+        return MenuRow(label, kind="toggle", on=self.vals[key], click=lambda: self._flip(key))
+
+    def _render(self) -> None:
+        rows = [MenuRow("Launch options for VR", kind="entry", sub="The mod needs -insecure or the game closes on start.", widget=self.entry),
+                self._toggle("steam", "Start through Steam (not portal2.exe)"),
+                self._toggle("check", "Check for updates on start"),
+                self._toggle("pre", "Include preview releases"),
+                self._toggle("keep", "Keep my VR settings when removing")]
+        core = self.core
+        rows.append(MenuRow("Folders", buttons=[("GAME", self.open_game, bool(core.game_dir)),
+                                                ("LOGS", lambda: open_folder(paths.data_dir()), True)]))
+        rows.append(MenuRow("Project", buttons=[(self._check_text(), self.check, not core.busy),
+                                                ("GITHUB", lambda: open_url(GITHUB_URL), True)]))
+        buttons = [[MenuButton("SAVE", self.save, primary=True), MenuButton("CANCEL", self.top.destroy),
+                    MenuButton("RESET OPTIONS", self.reset)]]
+        self.menu.set(rows, buttons)
+
+    def _flip(self, key: str) -> None:
+        self.vals[key] = not self.vals[key]
+        self._render()
+
+    def _check_text(self) -> str:
+        c = self.core
+        if not self._checked:
+            return "CHECK UPDATES"
+        if c.busy:
+            return "CHECKING..."
+        if (c.latest_release is not None and c.update_available()) or c.launcher_update_available():
+            return "UPDATE FOUND"
+        return "CHECK FAILED" if c.update_error else "UP TO DATE"
+
+    def check(self) -> None:
+        self._checked = self.core.check_update()
+        self._render()
+        self._wait_for_check()
+
+    def _wait_for_check(self) -> None:
+        """Show the result once the background check is done (the dialog only redraws when told to)."""
+        try:
+            if self.core.busy:
+                self.top.after(300, self._wait_for_check)
+            else:
+                self._render()
+                if self.win.update_found() and not self._unsaved():
+                    self.top.destroy()                 # this dialog covers the update button
+                    self.win.bring_to_front()
+        except tk.TclError:
+            pass          # dialog was closed meanwhile
+
+    def _unsaved(self) -> bool:
+        s = self.core.settings
+        return (self.entry.get() != s.launch_options or
+                self.vals != {"steam": s.launch_mode == "steam", "check": s.check_updates_on_start,
+                              "pre": s.include_prereleases, "keep": s.keep_vr_settings})
+
+    def open_game(self) -> None:
+        if self.core.game_dir:
+            open_folder(self.core.game_dir)
+
+    def reset(self) -> None:
+        """Put every option in this dialog (not only the launch options) back to its default. SAVE keeps it."""
+        d = Settings()
+        self.entry.delete(0, "end")
+        self.entry.insert(0, d.launch_options)
+        self.vals.update({"steam": d.launch_mode == "steam", "check": d.check_updates_on_start,
+                          "pre": d.include_prereleases, "keep": d.keep_vr_settings})
+        self._render()
+
+    def save(self) -> None:
+        c = self.core
+        c.update_setting("launch_options", " ".join(self.entry.get().split()) or DEFAULT_LAUNCH_OPTIONS)
+        c.update_setting("launch_mode", "steam" if self.vals["steam"] else "exe")
+        c.update_setting("check_updates_on_start", bool(self.vals["check"]))
+        c.update_setting("include_prereleases", bool(self.vals["pre"]))
+        c.update_setting("keep_vr_settings", bool(self.vals["keep"]))
+        self.top.destroy()
+
+
+class ConfirmDialog:
+    """A yes / no question in the game's menu look (instead of the plain Windows message box)."""
+
+    def __init__(self, win: LauncherWindow, title: str, lines: List[str], ok_text: str) -> None:
+        self.win, self.result = win, False
+        top = self.top = tk.Toplevel(win.root)
+        top.title(title.title())
+        top.configure(bg=BG)
+        top.resizable(False, False)
+        top.transient(win.root)
+        px = win.px
+        menu = GameMenu(top, px(720), win.scale, title, header=lambda c, m: px(18))
+        menu.pack()
+        menu.set([MenuRow(line) for line in lines],
+                 [[MenuButton(ok_text, self._ok), MenuButton("CANCEL", top.destroy, primary=True)]])
+        top.update_idletasks()
+        x = win.root.winfo_rootx() + (win.root.winfo_width() - top.winfo_reqwidth()) // 2
+        top.geometry(f"+{max(0, x)}+{win.root.winfo_rooty() + 80}")
+        top.bind("<Escape>", lambda e: top.destroy())
+        top.grab_set()
+
+    def _ok(self) -> None:
+        self.result = True
+        self.top.destroy()
+
+    def ask(self) -> bool:
+        self.win.root.wait_window(self.top)
+        return self.result

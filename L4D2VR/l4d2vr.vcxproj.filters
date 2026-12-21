@@ -1268,7 +1268,7 @@
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <Text Include="config.txt">
+    <Text Include="..\modfiles\VR\config.txt">
       <Filter>Source Files</Filter>
     </Text>
   </ItemGroup>

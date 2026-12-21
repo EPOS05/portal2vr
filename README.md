@@ -1,73 +1,169 @@
-<div align="center">
-  <p>
-    <a align="center" href="https://ultralytics.com/yolov5" target="_blank">
-      <img width="auto" src="https://raw.githubusercontent.com/Gistix/portal2vr/main/imgs/logo.png"></a>
-  </p>
-</div>
+<p align="center"><img src="imgs/icon.png" width="128" alt="Portal 2 VR icon"></p>
 
-# ![Portal 2 icon](imgs/icon.jpg "Portal 2 icon") Portal 2 VR
-### ~~Use this mod at your own risk of getting VAC banned. Use the -insecure launch option to help protect yourself.~~
-### Apparently Portal 2 doesn't have VAC, but just to be safe you should still run the game with the `insecure` flag.
-This game contains flashing lights and fast motion sequences.
+# Portal 2 VR
 
-## Portal 2 VR Mod First 20 Minutes (Youtube Video)
-[![IMAGE ALT TEXT HERE](https://img.youtube.com/vi/nQZ601kEDFI/0.jpg)](https://www.youtube.com/watch?v=nQZ601kEDFI)
+Play Portal 2 in VR with a headset and motion controllers (SteamVR / OpenVR). This repository holds everything in one
+place: the **mod** (C++), the **launcher** that installs and starts it (Python), and the **files the launcher installs**.
+
+> This game contains flashing lights and fast motion sequences.
+>
+> Always start the game with the `-insecure` launch option. Portal 2 doesn't appear to use VAC, but the flag is a cheap safety
+> measure while a modified DLL is loaded. The mod refuses to start without it.
+
+[![Portal 2 VR Mod First 20 Minutes (YouTube)](https://img.youtube.com/vi/nQZ601kEDFI/0.jpg)](https://www.youtube.com/watch?v=nQZ601kEDFI)
 
 ## Things that work
 * Singleplayer
 * 6DoF VR view
-* Motion controls for portal gun and grabbable objects
+* Motion controls for the portal gun and grabbable objects
 * Workshop content
+* VR settings inside the game's own pause menu (see below)
 
 ## Things that need fixing
 * Use the game's own haptic feedback
-* In-game UI and pause menu are broken
-* 6DoF and Roomscale needs to be reimplemented
+* In-game UI and pause menu are still flat (not a VR-native UI)
+* Roomscale needs to be reimplemented
 * CPU is underutilized
 
 ## How to use
-1. Download [Portal2VR.zip](https://github.com/Gistix/portal2vr/releases) and extract the files to your Portal 2 directory (steamapps\common\Portal 2)
-2. Connect your headset, then launch Portal 2 with these launch options:
-   
-   ``` -insecure -window -novid +mat_motion_blur_percent_of_screen_max 0 +mat_queue_mode 0 +mat_vsync 0 +mat_antialias 0 +mat_grain_scale_override 0 -width 1280 -height 720 ```
+1. Download **[Portal2VR.zip](https://github.com/EPOS05/portal2vr/releases/latest/download/Portal2VR.zip)** and unzip it anywhere.
+2. Run `portal2_vr_launcher.exe` and press **INSTALL VR MOD**. If it can't find Portal 2, press **BROWSE** and pick the folder first.
+3. Connect your headset and press **PLAY IN VR**.
+4. To recenter the camera height, press down on the left stick.
 
-3. At the menu, feel free to change [these video settings](https://i.imgur.com/yYQMXs6.jpg).
-4. Load into a chapter. 
-5. To recenter the camera height, press down on the left stick. To see the HUD, aim the controller up or down.
+**Playing without VR:** set **VR mod switch** to **Disabled**, then start Portal 2 from Steam as usual.
+
+**Updating:** when a newer mod or launcher is out, an update button appears in the launcher. When replacing the launcher folder
+with a newer one, copy the old `data` folder across to keep your settings and backups.
+
+<details>
+<summary>Manual install (without the launcher)</summary>
+
+1. Copy the contents of [`modfiles/`](modfiles) (or the mod zip from a release) into `steamapps\common\Portal 2`.
+2. Connect your headset and launch Portal 2 with these launch options:
+
+   ```
+   -insecure -window -novid +mat_motion_blur_percent_of_screen_max 0 +mat_queue_mode 0 +mat_vsync 0 +mat_antialias 0 +mat_grain_scale_override 0 -width 1280 -height 720
+   ```
+3. Load into a chapter. Recentering works the same as above.
+</details>
+
+## VR settings (in-game)
+Open Portal 2's pause menu (or main menu) in VR: a small **VR SETTINGS** tab appears next to it. Point a controller at it
+and pull the trigger to open the panel; **BACK** closes it. Turning, controls (left-handed, aim indicator, recenter), portal
+gun offsets and visuals (world scale, IPD, anti-aliasing) are all there. Changes apply immediately and are saved to
+`VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
+Source: [`L4D2VR/menu/`](L4D2VR/menu) and [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_settings.cpp).
+
+## Repository layout
+```
+L4D2VR/      the mod (C++, Visual Studio). Building it copies d3d9.dll into modfiles/bin
+  menu/      the in-game settings panel (platform independent: renderer, config patcher, tests)
+modfiles/    exactly what gets installed into the Portal 2 folder (d3d9.dll, VR/config.txt, DLC vpk, ...)
+imgs/        icon used by the README, the launcher and the exe
+launcher/    the Python launcher: installs / updates modfiles, switches the mod on or off, starts VR
+dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
+```
+
+## How the launcher works
+* **Install / update / remove:** copies the files of `modfiles/` into the Portal 2 folder, verified by hash. `VR/config.txt` is
+  never overwritten; new options are merged in.
+* **VR mod ON / OFF:** renames the mod's files to `*.vr_off` and back, so Portal 2 starts normally from Steam while it is off.
+* **Updates** (checked on start, or Advanced -> CHECK UPDATES): looks at the GitHub releases of this repository twice. The newest
+  mod release (tag `v0.3.0`, a `.zip` asset) is compared with the `version.json` of the mod files it has and installed when
+  newer. The newest launcher release (tag `launcher-v4.0.0`, a `.zip` asset) is compared with the launcher's own version;
+  when newer, an UPDATE LAUNCHER button appears that opens the release page. UPDATE MOD appears the same way. Settings, logs and downloaded files live in the
+  `data` folder next to the launcher exe (or in `%APPDATA%\Portal2VRLauncher` if that folder isn't writable).
+
+```
+launcher/main.py            entry point
+launcher/p2vr/__init__.py   version and the GitHub repository (the one place to change if the repo moves)
+launcher/p2vr/ui/window.py  the window (plain Tk, drawn on a canvas in the game's menu style)
+launcher/p2vr/core.py       UI-independent controller (state, tasks, launching)
+launcher/p2vr/installer.py  install / repair / uninstall / switch on+off
+launcher/p2vr/updater.py    GitHub release download, verification, staging
+launcher/p2vr/modconfig.py  comment-preserving config.txt editor
+```
+
+## Uninstall
+1. In the launcher press **REMOVE VR MOD** (it removes the mod from your Portal 2 folder).
+2. Delete the launcher folder. Its `data` folder is the only place it writes to, so nothing is left behind.
+
+## Releasing
+Players only ever download **one file**: `Portal2VR.zip` (the launcher with the current mod files inside). Mod updates after
+that arrive through the launcher, so the mod and the launcher have their own releases:
+
+| Release | Tag | Asset | "Latest release"? |
+|---|---|---|---|
+| Launcher | `launcher-v4.0.0` | `Portal2VR.zip`: the zipped `dist/portal2_vr_launcher/` folder | **yes** |
+| Mod | `v0.3.0` | `portal2vr-mod.zip`: the contents of `modfiles/` (must contain `bin/d3d9.dll`) | **no** |
+
+* The download link above is `releases/latest/download/Portal2VR.zip`. GitHub's "latest" is the newest release marked as latest,
+  so mod releases must be published with **"Set as the latest release" turned off** (`gh release create ... --latest=false`).
+  Otherwise the link breaks as soon as a mod release comes after a launcher release.
+* Name mod releases clearly ("Mod files v0.3.0 - installed by the launcher, you don't need to download this").
+* Tick "pre-release" for previews. Pre-releases are never "latest", so the download link needs at least one normal launcher release.
+* Set `__version__` in `launcher/p2vr/__init__.py` to the launcher tag. Each release has exactly one `.zip`.
+* Why a folder and not one exe: a one-file exe unpacks itself into the temp folder on every start. The folder has no such cost,
+  so the mod files can safely be bundled in it.
 
 ## Troubleshooting
 If you have no audio:
-* Go to ```steamapps\common\Portal 2\portal2_dlc3``` and execute ```UpdateSoundCache.cmd```
-  
-If the game isn't loading in VR:
-* Try opening SteamVR before the game
-* Disable SteamVR theater in [Steam settings](https://external-preview.redd.it/1WdLExouo_YKhTGT6C5GGrOjeWO7qNdIdDRvIRBhw-0.png?auto=webp&s=0d4447a9d954e1ec15b2c010cf50eeabd51f4197)
+* Go to `steamapps\common\Portal 2\portal2_dlc3` and run `UpdateSoundCache.cmd`.
 
-If the game is stuttering, try: 
-* Steam Settings -> Shader Pre-Caching -> Allow background processing of Vulkan shaders
+If the game isn't loading in VR:
+* Try opening SteamVR before the game.
+* Disable SteamVR theater in [Steam settings](https://external-preview.redd.it/1WdLExouo_YKhTGT6C5GGrOjeWO7qNdIdDRvIRBhw-0.png?auto=webp&s=0d4447a9d954e1ec15b2c010cf50eeabd51f4197).
+
+If the game is stuttering, try:
+* Steam Settings -> Shader Pre-Caching -> Allow background processing of Vulkan shaders.
 
 If the game is crashing, try:
-* Lowering video settings
-* Disabling all add-ons then verifying integrity of game files
-* Re-installing the game
+* Lowering video settings.
+* Disabling all add-ons, then verifying integrity of game files.
+* Re-installing the game.
 
-## Build instructions
-1. ``` git clone --recurse-submodules https://github.com/Gistix/portal2vr.git ```
-2. Open l4d2vr.sln
-3. Set to x86 Debug or Release
-4. Build -> Build Solution
+## Build
 
-Note: After building, it will attempt to copy the new d3d9.dll to your Portal 2/bin directory.
+**Mod** (Windows, Visual Studio 2022 with the "Desktop development with C++" workload)
+1. `git clone --recurse-submodules https://github.com/EPOS05/portal2vr.git`
+2. Open `l4d2vr.sln`, set the configuration to **x86** Debug or Release.
+3. Build -> Build Solution. The post-build step copies `d3d9.dll` to `modfiles\bin\`.
 
-## Based on
-* [l4d2vr](https://github.com/sd805/l4d2vr)
-  
-## Utilizes code from
-* [VirtualFortress2](https://github.com/PinkMilkProductions/VirtualFortress2)
-* [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/)
-* [dxvk](https://github.com/TheIronWolfModding/dxvk/tree/vr-dx9-rel)
-* [source-sdk-2013](https://github.com/ValveSoftware/source-sdk-2013/)
+**Launcher** (Python 3.9+; running it needs nothing but the standard library)
+```
+cd launcher
+pip install -r requirements.txt   # pytest + pyinstaller, only for tests and building the launcher
+python main.py                    # run it
+python -m pytest tests            # installer, switch on/off, launching, updater, Steam detection, menu widget
+pyinstaller build.spec            # dist/portal2_vr_launcher/ (a folder, zip it for the release; UPX is off on purpose: antivirus)
+```
+**Settings-panel tests** (no headset or Windows needed)
+```
+cd L4D2VR/menu
+g++ -std=c++17 -w -c canvas.cpp -o canvas.o
+g++ -std=c++17 test_menu.cpp settings_panel.cpp config_patch.cpp canvas.o -o test_menu && ./test_menu
+```
+
+> The `d3d9.dll` checked in under `modfiles/bin/` is a build output. Rebuild the mod before cutting a release so the DLL
+> matches the source.
+
+## License
+* The mod (`L4D2VR/`, `modfiles/`) is licensed under the **GNU GPL v3**, see [`COPYING`](COPYING).
+* The launcher (`launcher/`) is Copyright (C) 2026 EPOS05 and licensed under the **GNU GPL v3** too, see
+  [`launcher/LICENSE`](launcher/LICENSE). If you reuse it, keep that notice and release your version under the GPL v3.
+* Third-party code, fonts and SDKs keep their own licenses, see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Fan-made. Not affiliated with or endorsed by Valve. Portal and Portal 2 are trademarks of Valve Corporation.
+
+## Credits
+* [Gistix/portal2vr](https://github.com/Gistix/portal2vr): the Portal 2 VR mod this project continues.
+* [l4d2vr](https://github.com/sd805/l4d2vr), which that mod is based on.
+* Utilizes code from [VirtualFortress2](https://github.com/PinkMilkProductions/VirtualFortress2),
+  [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/),
+  [dxvk](https://github.com/TheIronWolfModding/dxvk/tree/vr-dx9-rel) and
+  [source-sdk-2013](https://github.com/ValveSoftware/source-sdk-2013/).
+* Launcher by EPOS05.
 
 ## Support me
-<a href="https://www.paypal.com/donate/?business=YL7TGWKPCC9H8&no_recurring=0&currency_code=USD"><img src="https://pics.paypal.com/00/s/MDAwNDljNmUtZWZiZS00ZTI1LWFiMTMtZTdhZmQ5NmU5ZDUx/file.PNG" alt="Donate Button" style="width:auto;height:100px;"></a>
-
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/epos05)

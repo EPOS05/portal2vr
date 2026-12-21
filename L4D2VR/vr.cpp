@@ -1,4 +1,5 @@
 #include "vr.h"
+#include <chrono>
 #include <Windows.h>
 #include "sdk.h"
 #include "game.h"
@@ -14,6 +15,7 @@
 #include <type_traits>
 #include <algorithm>
 #include <d3d9_vr.h>
+#include "menu/settings_panel.h"
 
 VR::VR(Game *game) 
 {
@@ -96,6 +98,8 @@ VR::VR(Game *game)
     const vr::HmdVector2_t mouseScaleMenu = {m_RenderWidth, m_RenderHeight};
     m_Overlay->SetOverlayCurvature(m_MainMenuHandle, 0.15f);
     m_Overlay->SetOverlayMouseScale(m_MainMenuHandle, &mouseScaleMenu);
+
+    InitSettingsPanel();
 
     UpdatePosesAndActions();
 
@@ -207,11 +211,15 @@ void VR::Update()
     UpdatePosesAndActions();
     UpdateTracking();
 
-    if (m_Game->m_VguiSurface->IsCursorVisible()) {
-        ProcessMenuInput();
+    const bool menuOpen = m_Game->m_VguiSurface->IsCursorVisible();
+    if (menuOpen) {
+        // the settings panel sits in front of the menu, so a controller pointing at it wins
+        if (!ProcessSettingsInput())
+            ProcessMenuInput();
     } else {
         ProcessInput();
     }
+    UpdateSettingsPanel(menuOpen);
 }
 
 void VR::CreateVRTextures()
@@ -1379,6 +1387,16 @@ catch (const std::logic_error& e)
     throw;
 }
 
+// "true # comment" and CRLF line endings used to leave stray spaces / '\r' behind, which made bools read as false
+static std::string trimConfigText(const std::string &text)
+{
+    const char *ws = " \t\r\n";
+    size_t b = text.find_first_not_of(ws);
+    if (b == std::string::npos)
+        return "";
+    return text.substr(b, text.find_last_not_of(ws) - b + 1);
+}
+
 void VR::ParseConfigFile()
 {
     std::ifstream configStream("VR\\config.txt");
@@ -1392,10 +1410,9 @@ void VR::ParseConfigFile()
         if (std::getline(sLine, key, '='))
         {
             std::string value;
-            if (std::getline(sLine, value, '#'))
-                userConfig[key] = value;
-            else if (std::getline(sLine, value))
-                userConfig[key] = value;
+            if (!std::getline(sLine, value, '#'))
+                std::getline(sLine, value);
+            userConfig[trimConfigText(key)] = trimConfigText(value);
         }
     }
 
@@ -1458,9 +1475,20 @@ void VR::WaitForConfigUpdate()
             if (configModifiedTime != configLastModified)
             {
                 configLastModified = configModifiedTime;
-                ParseConfigFile();
-                
-                std::cout << "Successfully reloaded 'config.txt'\n";
+
+                // The settings panel already applied what it wrote; reloading would only undo clicks made since, and
+                // would read the file while the panel is still writing it. Anything that changes right after the
+                // panel's own write is that write.
+                const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                const bool ownWrite = configModifiedTime.time_since_epoch().count() == m_OwnConfigWriteStamp.load();
+                if (!ownWrite && nowMs - m_LastOwnWriteMs.load() > 1500)
+                {
+                    ParseConfigFile();
+                    m_SettingsReload = true;        // the panel is redrawn from the game thread, not from here
+
+                    std::cout << "Successfully reloaded 'config.txt'\n";
+                }
             }
         }
         catch (const std::invalid_argument &e)
@@ -1480,4 +1508,4 @@ void VR::WaitForConfigUpdate()
         WaitForSingleObject(fileChangeHandle, INFINITE);
         Sleep(100); // Sometimes the thread tries to read config.txt before it's finished writing
     }
-}
+}

@@ -1,0 +1,23 @@
+# Third-party notices
+
+This project bundles or builds against the following components. Each keeps its own license; the full texts are in the
+paths listed (or in the upstream repository for submodules).
+
+| Component | Used for | License | Where |
+|---|---|---|---|
+| [l4d2vr](https://github.com/sd805/l4d2vr) (sd805) and [Gistix/portal2vr](https://github.com/Gistix/portal2vr) | the mod this project is derived from | GPL v3 | `COPYING` |
+| [VirtualFortress2](https://github.com/PinkMilkProductions/VirtualFortress2), [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/) | code the mod reuses (via l4d2vr) | no license found | upstream |
+| [DXVK (VR fork)](https://github.com/fholger/dxvk_l4d2vr) | Direct3D 9 translation, built into `d3d9.dll` | zlib | `dxvk/LICENSE` (submodule) |
+| [MinHook](https://github.com/TsudaKageyu/minhook) | function hooking | BSD 2-Clause | `thirdparty/minhook/LICENSE.txt` (submodule) |
+| [OpenVR SDK](https://github.com/ValveSoftware/openvr) | SteamVR API (`openvr_api.dll`, headers) | BSD 3-Clause (Valve) | `thirdparty/openvr/LICENSE` |
+| [Source SDK 2013](https://github.com/ValveSoftware/source-sdk-2013/) | engine interface headers in `L4D2VR/sdk/` | Source 1 SDK License (Valve) | `L4D2VR/sdk/LICENSE.txt` |
+| [stb_truetype](https://github.com/nothings/stb) (Sean Barrett) | font rasterizer of the in-game panel | MIT or public domain | `L4D2VR/menu/stb_truetype.h` |
+| [Barlow Semi Condensed](https://github.com/jpt/barlow) (The Barlow Project Authors) | font of the in-game panel (subset embedded) and of the launcher | SIL Open Font License 1.1 | `L4D2VR/menu/LICENSE-Barlow-OFL.txt`, `launcher/assets/fonts/LICENSE-Barlow-OFL.txt` |
+
+The launcher is built with Python and Tk (PSF License) and packaged with PyInstaller (GPL v2+ with a bootloader
+exception that allows distributing the resulting executables under any license).
+
+The launcher (`launcher/`) is Copyright (C) 2026 EPOS05, licensed under the GNU GPL v3. Release downloads carry the
+license texts of the bundled components in the `licenses` folder.
+
+Portal and Portal 2 are trademarks of Valve Corporation. This project is not affiliated with or endorsed by Valve.
