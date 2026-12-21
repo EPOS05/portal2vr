@@ -299,6 +299,8 @@ public:
 	Vector GetViewOrigin(Vector setupOrigin);
 	bool PortalBetween(const Vector &point, VMatrix &matrix);
 	void ShotThroughPortal(Vector &start, Vector &direction);
+	bool EyeNearPortal(const Vector &eye, bool through);
+	bool m_HideOwnModel = false;			// set while drawing a view that looks through a portal
 	Vector GetViewOriginLeft(Vector setupOrigin);
 	Vector GetViewOriginRight(Vector setupOrigin);
 	bool PressedDigitalAction(vr::VRActionHandle_t &actionHandle, bool checkIfActionChanged = false);

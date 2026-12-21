@@ -10,6 +10,8 @@
 #include <iostream>
 #include <algorithm>
 
+QAngle TransformAnglesToWorldSpace(const QAngle &angles, const matrix3x4_t &parentMatrix);	// vr.cpp
+
 Hooks::Hooks(Game *game)
 {
 	if (MH_Initialize() != MH_OK)
@@ -206,6 +208,19 @@ void Hooks::initViewModelHooks()
 	install("gun effect position", hkFormatViewModelAttachment,
 		"55 8B EC 8B 45 08 83 EC 28 53 56 57 33 FF 85 C0",
 		&dFormatViewModelAttachment);
+
+	// Only hook if the signature's single match is really one of the model renderer's methods.
+	void *draw = SigScanner::FindUnique("engine.dll", "55 8B EC 81 EC ? ? ? ? A1 ? ? ? ? 33 C5 89 45 FC 8B 45 10 56 8B 75 08 57 8B");
+	bool isMethod = false;
+	if (draw && m_Game->m_ModelRender)
+	{
+		void **vtable = *reinterpret_cast<void ***>(m_Game->m_ModelRender);
+		for (int slot = 0; slot < 32 && !IsBadReadPtr(vtable + slot, sizeof(void *)); ++slot)
+			isMethod = isMethod || vtable[slot] == draw;
+	}
+	const bool ok = isMethod && !hkDrawModelExecute.createHook(draw, reinterpret_cast<LPVOID>(&dDrawModelExecute))
+		&& !hkDrawModelExecute.enableHook();
+	log << "hide own body in portals" << (ok ? ": hooked" : ": not found in this game version, left as it was") << "\n";
 }
 
 // In VR the gun stays where the hand is: no trailing behind turns, no swinging while walking.
@@ -358,10 +373,34 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	int playerIndex = m_Game->m_EngineClient->GetLocalPlayer();
 	C_BasePlayer* localPlayer = (C_BasePlayer*)m_Game->GetClientEntity(playerIndex);
 
+	// Each eye on its own: halfway into a portal, one eye is through and the other isn't. An eye that is through
+	// moves and turns with the portal, in every direction (floor and ceiling too).
+	const Vector leftEye = m_VR->GetViewOriginLeft(position), rightEye = m_VR->GetViewOriginRight(position);
+	VMatrix leftMatrix, rightMatrix;
+	const bool leftThrough = m_VR->PortalBetween(leftEye, leftMatrix);
+	const bool rightThrough = m_VR->PortalBetween(rightEye, rightMatrix);
+
 	// Left eye CViewSetup
 	QAngle tempAngle = QAngle(setup.angles.x, setup.angles.y, setup.angles.z);
-	leftEyeView.origin = m_VR->TraceEye((uint32_t*)localPlayer, position, m_VR->GetViewOriginLeft(position), tempAngle);
-	leftEyeView.angles.y = tempAngle.y;
+	if (leftThrough)
+	{
+		leftEyeView.origin = leftMatrix * leftEye;
+		const QAngle turned = TransformAnglesToWorldSpace(tempAngle, leftMatrix.As3x4());
+		leftEyeView.angles.Init(turned.x, turned.y, turned.z);
+	}
+	else if (m_VR->m_RoomScalePortals)
+	{
+		leftEyeView.origin = leftEye;
+	}
+	else
+	{
+		leftEyeView.origin = m_VR->TraceEye((uint32_t*)localPlayer, position, leftEye, tempAngle);
+		leftEyeView.angles.y = tempAngle.y;
+	}
+	// Close to a portal the near clipping plane cuts through its surface, which shows as a flash.
+	if (m_VR->EyeNearPortal(leftEye, leftThrough))
+		leftEyeView.zNear = 1;
+	m_VR->m_HideOwnModel = leftThrough || rightThrough;
 
 	//std::cout << "dRenderView - Left Start\n";
 	IMatRenderContext* rndrContext = matSystem->GetRenderContext();
@@ -371,8 +410,25 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	
 	// Right eye CViewSetup
 	tempAngle = QAngle(setup.angles.x, setup.angles.y, setup.angles.z);
-	rightEyeView.origin = m_VR->TraceEye((uint32_t*)localPlayer, position, m_VR->GetViewOriginRight(position), tempAngle);
-	rightEyeView.angles.y = tempAngle.y;
+	if (rightThrough)
+	{
+		rightEyeView.origin = rightMatrix * rightEye;
+		const QAngle turned = TransformAnglesToWorldSpace(tempAngle, rightMatrix.As3x4());
+		rightEyeView.angles.Init(turned.x, turned.y, turned.z);
+	}
+	else if (m_VR->m_RoomScalePortals)
+	{
+		rightEyeView.origin = rightEye;
+	}
+	else
+	{
+		rightEyeView.origin = m_VR->TraceEye((uint32_t*)localPlayer, position, rightEye, tempAngle);
+		rightEyeView.angles.y = tempAngle.y;
+	}
+	// Close to a portal the near clipping plane cuts through its surface, which shows as a flash.
+	if (m_VR->EyeNearPortal(rightEye, rightThrough))
+		rightEyeView.zNear = 1;
+	m_VR->m_HideOwnModel = leftThrough || rightThrough;
 
 	//std::cout << "dRenderView - Right Start\n";
 	rndrContext = matSystem->GetRenderContext();
@@ -380,6 +436,7 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	rndrContext->Release();
 	hkRenderView.fOriginal(ecx, rightEyeView, hudViewSetup, nClearFlags, whatToDraw);
 
+	m_VR->m_HideOwnModel = false;
 	m_PushedHud = false;
 
 
@@ -610,24 +667,15 @@ Vector *Hooks::dEyePosition(void *ecx, void *edx, Vector *eyePos)
 // We'll keep this for... future reference!
 void Hooks::dDrawModelExecute(void *ecx, void *edx, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
 {
-	if (info.pModel)
+	// Looking through a portal with your head, your body would be seen from outside: don't draw it then.
+	if (m_VR->m_HideOwnModel)
 	{
-		std::string modelName = m_Game->m_ModelInfo->GetModelName(info.pModel);
-		if (modelName.find("/arms/") != std::string::npos)
-		{
-			m_Game->m_ArmsMaterial = m_Game->m_MaterialSystem->FindMaterial(modelName.c_str(), "Model textures");
-			m_Game->m_ArmsModel = info.pModel;
-			m_Game->m_CachedArmsModel = true;
-		}
-	}
+		if (info.entity_index == m_Game->m_EngineClient->GetLocalPlayer())
+			return;
 
-	if (info.pModel && info.pModel == m_Game->m_ArmsModel)
-	{
-		m_Game->m_ArmsMaterial->SetMaterialVarFlag(MATERIAL_VAR_NO_DRAW, true);
-		m_Game->m_ModelRender->ForcedMaterialOverride(m_Game->m_ArmsMaterial);
-		hkDrawModelExecute.fOriginal(ecx, state, info, pCustomBoneToWorld);
-		m_Game->m_ModelRender->ForcedMaterialOverride(NULL);
-		return;
+		const char *name = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
+		if (name && !IsBadStringPtrA(name, 260) && strstr(name, "w_portalgun"))
+			return;
 	}
 
 	hkDrawModelExecute.fOriginal(ecx, state, info, pCustomBoneToWorld);

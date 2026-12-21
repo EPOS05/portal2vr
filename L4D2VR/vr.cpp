@@ -1154,7 +1154,7 @@ bool VR::PortalBetween(const Vector &point, VMatrix &matrix)
 
     CTraceFilterSkipNPCsAndPlayers filter((IHandleEntity*)player, 0);
     Ray_t ray;
-    ray.Init(m_SetupOrigin + Vector(0, 0, GetHeadOffset().z), point);
+    ray.Init(m_SetupOrigin, point);
     CGameTrace trace;
     m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT | MASK_SHOT_HULL, &filter, &trace);
     if (!trace.DidHit())
@@ -1167,6 +1167,18 @@ bool VR::PortalBetween(const Vector &point, VMatrix &matrix)
 
     matrix = portal->MatrixThisToLinked();
     return true;
+}
+
+// Is an eye within a few units of a portal, on either side of it?
+bool VR::EyeNearPortal(const Vector &eye, bool through)
+{
+    VMatrix unused;
+    Vector away = eye - m_SetupOrigin;
+    const float length = sqrtf(away.x * away.x + away.y * away.y + away.z * away.z);
+    if (length > 0.01f && PortalBetween(eye + away * (8.0f / length), unused) && !through)
+        return true;
+    // Just past the portal
+    return through && length > 0.01f && !PortalBetween(eye - away * (8.0f / length), unused);
 }
 
 // Moves a shot that starts past a portal to the other side of it.
@@ -1592,6 +1604,21 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
     Vector target = SlideMove(passEntity, start, step);
     if (!IsFiniteVector(target))
         target = start;
+
+    // Stepping onto a floor portal: writing the position would skip the portal, so let the game walk there.
+    if (m_RoomScalePortals && !m_WalkStickActive)
+    {
+        Ray_t down;
+        down.Init(target + Vector(0, 0, kStepHeight), target - Vector(0, 0, 40.0f));
+        float limit = 1.0f;
+        if (m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(down, limit))
+        {
+            const float length = sqrtf(wanted.x * wanted.x + wanted.y * wanted.y);
+            m_RoomScaleLeftover = length > 40.0f ? wanted * (40.0f / length) : wanted;
+            m_RoomScalePushing = true;
+            return;
+        }
+    }
 
     Vector leftover = wanted - (target - start);
     leftover.z = 0;
