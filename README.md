@@ -16,16 +16,19 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 * Singleplayer
 * 6DoF VR view
 * Motion controls for the portal gun and grabbable objects
+* Portal gun sits in your hand out of the box, with offsets to fine-tune it
 * Laser pointer or aim dot that shows where your portal will land
 * Room-scale walking with wall collision (the view fades to black if you look into a wall)
-* Walking, peeking and shooting through wall portals with your own movement
+* Peeking, shooting and walking through portals with your own movement, including floor and ceiling portals
+  (the view turns with the exit portal)
+* Your own body is hidden while your head is through a portal
 * Workshop content
 * VR settings inside the game's own pause menu (see below)
 
 ## Things that need fixing
 * Use the game's own haptic feedback
 * In-game UI and pause menu are still flat (not a VR-native UI)
-* Room-scale is new: stepping into floor portals may not work (use the stick)
+* `SteadyGun` only removes gun bob: the gun lag function isn't found in the current game version
 * CPU is underutilized
 
 ## How to use
@@ -54,11 +57,14 @@ with a newer one, unzip it into a new folder and copy everything in the old `dat
 </details>
 
 ## Room-scale and portals
-Walk around your room to move in the game. At a portal on a wall:
+Walk around your room to move in the game. At a portal:
 
-* **Peek:** lean your head a little way into the portal to look around on the other side.
-* **Shoot through:** reach the portal gun through and fire.
-* **Walk through:** keep stepping forward and your body follows.
+* **Peek:** move your head a little way into the portal to look around on the other side.
+* **Shoot through:** reach the portal gun through and fire. Your head can stay behind.
+* **Walk through:** keep stepping forward and your body follows. Stepping over a floor portal drops you in.
+
+Peeking into a floor portal means getting your head below the game's floor, which your real floor mostly prevents, and a
+ceiling portal has to be within reach of your head. Shooting through is the easier option there.
 
 A portal does not stop you from walking into your real walls, so clear enough space first.
 
@@ -71,7 +77,9 @@ These options are in `VR/config.txt`:
 | `AimMode` | `0` = none, `1` = dot where the shot lands, `2` = laser |
 | `CrosshairSize` | Size of the aim dot. A `VR/crosshair.png` with a transparent background replaces the dot |
 | `GunEffectFix` | Keeps the laser and gun effects attached to the gun |
-| `SteadyGun` | Removes gun bob and lag (experimental) |
+| `SteadyGun` | Removes gun bob (experimental, off by default) |
+| `ApplyPitchAndRollPortalRotationOffset` | After going through, tilt the view with the exit portal and then level out |
+| `ViewmodelPosCustomOffsetX`, `Y`, `Z` | Nudge the portal gun's position. `0.0` is the built-in position |
 
 ## VR settings (in-game)
 Open Portal 2's pause menu (or main menu) in VR: a small **VR SETTINGS** tab appears next to it. Point a controller at it
@@ -139,6 +147,10 @@ If the portal gun is not in your hand after updating from an older version:
 * Set `ViewmodelPosCustomOffsetX`, `Y` and `Z` in `VR/config.txt` to `0.0`. The correction is now built in, and your
   old values are added on top of it.
 
+If your body shows while peeking through a portal, or the gun trails or bobs differently than expected:
+* `VR/viewmodel.log` lists which game functions the mod found. A game update can move them. Include that file and
+  `VR/bodyhide.log` when you report it.
+
 If you have no audio:
 * Go to `steamapps\common\Portal 2\portal2_dlc3` and run `UpdateSoundCache.cmd`.
 
@@ -156,7 +168,7 @@ If the game is crashing, try:
 
 ## Build
 
-**Mod** (Windows, Visual Studio 2022 with the "Desktop development with C++" workload)
+**Mod** (Windows, Visual Studio 2026 (platform toolset v145) with the "Desktop development with C++" workload)
 1. `git clone --recurse-submodules https://github.com/EPOS05/portal2vr.git`
 2. Open `l4d2vr.sln`, set the configuration to **x86** Debug or Release.
 3. Build -> Build Solution. The post-build step copies `d3d9.dll` to `modfiles\bin\`.
@@ -194,6 +206,10 @@ Fan-made. Not affiliated with or endorsed by Valve. Portal and Portal 2 are trad
   [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/),
   [dxvk](https://github.com/TheIronWolfModding/dxvk/tree/vr-dx9-rel) and
   [source-sdk-2013](https://github.com/ValveSoftware/source-sdk-2013/).
+* Built with the [dxvk VR fork](https://github.com/fholger/dxvk_l4d2vr) (fholger),
+  [MinHook](https://github.com/TsudaKageyu/minhook) and the [OpenVR SDK](https://github.com/ValveSoftware/openvr).
+* The in-game panel uses [stb_truetype](https://github.com/nothings/stb) and the
+  [Barlow Semi Condensed](https://github.com/jpt/barlow) font.
 * Launcher by EPOS05.
 * Room-scale collision movement and portal tilt options adapted from
   [Spencer0187/portal2vr-roomscale](https://github.com/Spencer0187/portal2vr-roomscale).

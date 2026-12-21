@@ -9,6 +9,8 @@
 #include <fstream>
 #include <iostream>
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 QAngle TransformAnglesToWorldSpace(const QAngle &angles, const matrix3x4_t &parentMatrix);	// vr.cpp
 
@@ -187,6 +189,39 @@ bool __fastcall Hooks::dCHudCrosshair_ShouldDraw(void* ecx, void* edx) {
 	return false;
 }
 
+// The model renderer's drawing function. It is taken from its place in the renderer's method list (19), and only
+// used if it starts and returns the way the current Portal 2 build's does: hooking anything else would crash.
+static void *FindDrawModelExecute(IModelRender *modelRender, std::ofstream &details)
+{
+	if (!modelRender)
+		return nullptr;
+	void **vtable = *reinterpret_cast<void ***>(modelRender);
+	if (IsBadReadPtr(vtable + 19, sizeof(void *)))
+		return nullptr;
+
+	uint8_t *code = static_cast<uint8_t *>(vtable[19]);
+	static const uint8_t start[] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x7C, 0x02, 0x00, 0x00, 0x53, 0x8B, 0x5D, 0x10, 0x8B, 0x43, 0x2C };
+	if (IsBadReadPtr(code, sizeof(start)) || memcmp(code, start, sizeof(start)) != 0)
+	{
+		details << "slot 19 starts differently\n";
+		return nullptr;
+	}
+
+	// mov esp, ebp / pop ebp / ret 0x10: it takes four arguments, as our replacement does.
+	for (int i = sizeof(start); i < 0x2000 && !IsBadReadPtr(code + i, 6); ++i)
+	{
+		if (code[i] == 0x8B && code[i + 1] == 0xE5 && code[i + 2] == 0x5D && code[i + 3] == 0xC2)
+		{
+			if (code[i + 4] == 0x10 && code[i + 5] == 0x00)
+				return code;
+			details << "slot 19 takes a different number of arguments: " << static_cast<int>(code[i + 4]) << " bytes\n";
+			return nullptr;
+		}
+	}
+	details << "slot 19: end of function not found\n";
+	return nullptr;
+}
+
 // Signatures from portal_reloaded_vr (bob, lag) and the portal2vr dxvk 2.7.1 fork (attachments).
 void Hooks::initViewModelHooks()
 {
@@ -209,17 +244,11 @@ void Hooks::initViewModelHooks()
 		"55 8B EC 8B 45 08 83 EC 28 53 56 57 33 FF 85 C0",
 		&dFormatViewModelAttachment);
 
-	// Only hook if the signature's single match is really one of the model renderer's methods.
-	void *draw = SigScanner::FindUnique("engine.dll", "55 8B EC 81 EC ? ? ? ? A1 ? ? ? ? 33 C5 89 45 FC 8B 45 10 56 8B 75 08 57 8B");
-	bool isMethod = false;
-	if (draw && m_Game->m_ModelRender)
-	{
-		void **vtable = *reinterpret_cast<void ***>(m_Game->m_ModelRender);
-		for (int slot = 0; slot < 32 && !IsBadReadPtr(vtable + slot, sizeof(void *)); ++slot)
-			isMethod = isMethod || vtable[slot] == draw;
-	}
-	const bool ok = isMethod && !hkDrawModelExecute.createHook(draw, reinterpret_cast<LPVOID>(&dDrawModelExecute))
+	std::ofstream details("VR\\bodyhide.log", std::ios::trunc);
+	void *draw = FindDrawModelExecute(m_Game->m_ModelRender, details);
+	const bool ok = draw && !hkDrawModelExecute.createHook(draw, reinterpret_cast<LPVOID>(&dDrawModelExecute))
 		&& !hkDrawModelExecute.enableHook();
+	details << (ok ? "hooked" : "not hooked") << "\n";
 	log << "hide own body in portals" << (ok ? ": hooked" : ": not found in this game version, left as it was") << "\n";
 }
 
@@ -664,21 +693,32 @@ Vector *Hooks::dEyePosition(void *ecx, void *edx, Vector *eyePos)
 	return result;
 }
 
-// We'll keep this for... future reference!
-void Hooks::dDrawModelExecute(void *ecx, void *edx, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
+void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
 {
 	// Looking through a portal with your head, your body would be seen from outside: don't draw it then.
 	if (m_VR->m_HideOwnModel)
 	{
+		// Diagnosis: what gets drawn while peeking, once per entity.
+		static std::vector<int> seen;
+		if (seen.size() < 80 && std::find(seen.begin(), seen.end(), info.entity_index) == seen.end())
+		{
+			seen.push_back(info.entity_index);
+			const char *model = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
+			std::ofstream("VR\\bodyhide.log", std::ios::app) << "drawn: entity " << info.entity_index << " (player is "
+				<< m_Game->m_EngineClient->GetLocalPlayer() << ") "
+				<< (model && !IsBadStringPtrA(model, 260) ? model : "?") << "\n";
+		}
+
 		if (info.entity_index == m_Game->m_EngineClient->GetLocalPlayer())
 			return;
 
 		const char *name = info.pModel ? m_Game->m_ModelInfo->GetModelName(info.pModel) : nullptr;
-		if (name && !IsBadStringPtrA(name, 260) && strstr(name, "w_portalgun"))
+		// The copy of you that the game draws at the other portal isn't your entity, so it is matched by model.
+		if (name && !IsBadStringPtrA(name, 260) && (strstr(name, "w_portalgun") || strstr(name, "player/chell")))
 			return;
 	}
 
-	hkDrawModelExecute.fOriginal(ecx, state, info, pCustomBoneToWorld);
+	hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
 }
 
 void Hooks::dPushRenderTargetAndViewport(void *ecx, void *edx, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH)

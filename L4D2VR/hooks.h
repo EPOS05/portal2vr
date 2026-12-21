@@ -86,7 +86,7 @@ typedef void(__thiscall *tViewport)(void *thisptr, int x, int y, int width, int 
 typedef void(__thiscall *tGetViewport)(void *thisptr, int &x, int &y, int &width, int &height);
 typedef int(__thiscall *tGetPrimaryAttackActivity)(void *thisptr, void *meleeInfo);
 typedef Vector *(__thiscall *tEyePosition)(void *thisptr, Vector *eyePos);
-typedef void(__thiscall *tDrawModelExecute)(void *thisptr, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
+typedef void(__thiscall *tDrawModelExecute)(void *thisptr, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 typedef void(__thiscall *tPushRenderTargetAndViewport)(void *thisptr, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);
 typedef void(__thiscall *tPopRenderTargetAndViewport)(void *thisptr);
 typedef void(__thiscall *tVgui_Paint)(void *thisptr, int mode);
@@ -241,7 +241,7 @@ public:
 	static void __fastcall dItemPostFrameServer(void *ecx, void *edx);
 	static int __fastcall dGetPrimaryAttackActivity(void *ecx, void *edx, void* meleeInfo);
 	static Vector *__fastcall dEyePosition(void *ecx, void *edx, Vector *eyePos);
-	static void __fastcall dDrawModelExecute(void *ecx, void* edx, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
+	static void __fastcall dDrawModelExecute(void *ecx, void* edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dPushRenderTargetAndViewport(void *ecx, void *edx, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);
 	static void __fastcall dPopRenderTargetAndViewport(void *ecx, void *edx);
 	static void __fastcall dVGui_Paint(void *ecx, void *edx, int mode);
