@@ -6,6 +6,9 @@ paths listed (or in the upstream repository for submodules).
 | Component | Used for | License | Where |
 |---|---|---|---|
 | [l4d2vr](https://github.com/sd805/l4d2vr) (sd805) and [Gistix/portal2vr](https://github.com/Gistix/portal2vr) | the mod this project is derived from | GPL v3 | `COPYING` |
+| [portal2vr-roomscale](https://github.com/Spencer0187/portal2vr-roomscale) (Spencer0187) | room-scale movement and portal tilt options | fork of Gistix/portal2vr (GPL v3) | upstream |
+| [portal_reloaded_vr](https://github.com/stsichler/portal_reloaded_vr) (stsichler) | aim dot, vignettes, gun bob/lag fixes | GPL v3 | upstream |
+| [portal2vr_dxvk2.7.1](https://github.com/BurntToast33/portal2vr_dxvk2.7.1) (BurntToast33) | gun effect position fix | check upstream | upstream |
 | [VirtualFortress2](https://github.com/PinkMilkProductions/VirtualFortress2), [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/) | code the mod reuses (via l4d2vr) | no license found | upstream |
 | [DXVK (VR fork)](https://github.com/fholger/dxvk_l4d2vr) | Direct3D 9 translation, built into `d3d9.dll` | zlib | `dxvk/LICENSE` (submodule) |
 | [MinHook](https://github.com/TsudaKageyu/minhook) | function hooking | BSD 2-Clause | `thirdparty/minhook/LICENSE.txt` (submodule) |

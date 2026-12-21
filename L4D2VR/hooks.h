@@ -38,6 +38,7 @@ struct Hook {
 			return 1;
 		}
 		pTarget = targetFunc;
+		return 0;
 	}
 
 	int enableHook()
@@ -54,6 +55,7 @@ struct Hook {
 			return 1;
 		}
 		isEnabled = true;
+		return 0;
 	}
 
 	int disableHook()
@@ -64,6 +66,7 @@ struct Hook {
 			return 1;
 		}
 		isEnabled = false;
+		return 0;
 	}
 };
 
@@ -204,7 +207,6 @@ public:
 
 	static inline Hook<tSetDrawOnlyForSplitScreenUser> hkSetDrawOnlyForSplitScreenUser;
 	static inline Hook<tClientThink> hkClientThink;
-	static inline Hook<tPrecache> hkPrecache;
 	static inline Hook<tCHudCrosshair_ShouldDraw> hkCHudCrosshair_ShouldDraw;
 	static inline Hook<tCWeaponPortalgun_FirePortal> hkCWeaponPortalgun_FirePortal;
 
@@ -286,7 +288,7 @@ public:
 
 	static void __fastcall dSetDrawOnlyForSplitScreenUser(void* ecx, void* edx, int nSlot);
 	static void __fastcall dClientThink(void* ecx, void* edx);
-	static void __fastcall dPrecache(void* ecx, void* edx);
+	static void PrecacheLaserParticle();
 	static bool __fastcall dCHudCrosshair_ShouldDraw(void* ecx, void* edx);
 
 	static void* __fastcall dCWeaponPortalgun_FirePortal(void* ecx, void* edx, bool bPortal2, Vector* pVector = 0);
@@ -297,6 +299,18 @@ public:
 	static inline tCreatePingPointer CreatePingPointer;
 	static inline tGetPortalPlayer GetPortalPlayer;
 	static inline tPrecacheParticleSystem PrecacheParticleSystem;
+
+	// Viewmodel fixes; only installed when their signature is found exactly once.
+	typedef void(__thiscall *tCalcViewModelLag)(void *, Vector &, QAngle &, QAngle &);
+	typedef void(__thiscall *tAddViewmodelBob)(void *, void *, Vector &, QAngle &);
+	typedef void(__cdecl *tFormatViewModelAttachment)(void *, Vector &, bool);
+	static inline Hook<tCalcViewModelLag> hkCalcViewModelLag;
+	static inline Hook<tAddViewmodelBob> hkAddViewmodelBob;
+	static inline Hook<tFormatViewModelAttachment> hkFormatViewModelAttachment;
+	static void __fastcall dCalcViewModelLag(void *ecx, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles);
+	static void __fastcall dAddViewmodelBob(void *ecx, void *edx, void *viewModel, Vector &origin, QAngle &angles);
+	static void __cdecl dFormatViewModelAttachment(void *player, Vector &origin, bool inverse);
+	void initViewModelHooks();
 
 	static inline tUTIL_Portal_FirstAlongRay UTIL_Portal_FirstAlongRay;
 	static inline tUTIL_IntersectRayWithPortal UTIL_IntersectRayWithPortal;

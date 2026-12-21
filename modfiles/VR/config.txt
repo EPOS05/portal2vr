@@ -5,7 +5,17 @@ LeftHanded=false
 VRScale=43.2 # Real word units to source units scale
 IPDScale=1.0 # Scale of interpupillary distance 
 6DOF=true
-AimMode=2 # 0 = None, 1 = Crosshair (does not work properly), 2 = Laser sight/beam
+RoomScale=true # Walking in your room moves you in the game (needs 6DOF)
+RoomScalePortals=true # Walk and peek through portals in your room. Needs RoomScale
+ApplyPitchAndRollPortalRotationOffset=false # Tilt the view with the exit portal, then level out
+PortallingDetectionDistanceThreshold=35.0 # View jump (game units) that counts as going through a portal
+CameraUprightRecoverySpeed=0.2 # 0.01 (slow) to 1.0 (instant)
+VignetteWalking=0.0 # 0 = off, 1 = black edges while walking with the stick
+VignetteAfterPortal=1.0 # 0 = off, only matters with the portal tilt above
+SteadyGun=false # Removes gun bob and lag. Experimental
+GunEffectFix=true # Keeps the laser and gun effects attached to the gun
+CrosshairSize=1.0 # Size of the aim dot, or of VR\crosshair.png if you put one there
+AimMode=2 # 0 = None, 1 = Dot where the shot lands, 2 = Laser beam
 AntiAliasing=0 # 0, 2, 4, 8
 RenderWindow=0 # Whether or not to render the game a third time for the window, yes you heard it right, so use this wisely
 ViewmodelPosCustomOffsetX=0.0

@@ -61,7 +61,7 @@ int main()
     auto first = changedLayers();
     CHECK(has(first, Panel::kLayerBase) && has(first, Panel::kLayerTabs));      // everything is drawn the first time
     CHECK(p.layer(Panel::kLayerBase).visible && p.layer(Panel::kLayerRow0).visible);
-    CHECK(!p.layer(Panel::kLayerRow0 + 4).visible);                             // page 0 has 4 rows
+    CHECK(!p.layer(Panel::kLayerRow0 + 6).visible);                             // page 0 has 6 rows
     CHECK(has(first, Panel::kLayerHotRow0 + 3) && has(first, Panel::kLayerHint0 + Panel::kMaxRows));   // pointed-at looks are ready before they are needed
     CHECK(changedLayers().empty());                                             // nothing changed -> nothing to upload
 
@@ -183,7 +183,7 @@ int main()
         auto ch = changedLayers();
         CHECK(has(ch, Panel::kLayerTabs) && has(ch, Panel::kLayerRow0) && !has(ch, Panel::kLayerBase));   // base is never re-sent
         CHECK(p.layer(Panel::kLayerHotTab0 + 1).canvas.width() > 1);
-        CHECK(p.layer(Panel::kLayerRow0 + 2).visible && !p.layer(Panel::kLayerRow0 + 3).visible);
+        CHECK(p.layer(Panel::kLayerRow0 + 3).visible && !p.layer(Panel::kLayerRow0 + 4).visible);
     }
     host.v["AimMode"] = 2;
     click(p, find(menu::SettingsPanel::Hit::Plus, 1));              // arrows walk through the options and wrap
@@ -211,7 +211,7 @@ int main()
     // Redrawing something that did not change must not cost an upload (USE DEFAULTS on defaults, reopening the panel).
     {
         p.setPage(0);
-        host.v["SnapTurning"] = 0; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1;
+        host.v["SnapTurning"] = 0; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1; host.v["VignetteWalking"] = 0; host.v["VignetteAfterPortal"] = 1;
         p.invalidate(); changedLayers();
         for (auto& h : p.hits()) if (h.type == menu::SettingsPanel::Hit::ResetPage) { click(p, h); break; }
         CHECK(changedLayers().empty());

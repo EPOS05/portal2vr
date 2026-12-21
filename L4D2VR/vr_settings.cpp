@@ -160,6 +160,10 @@ public:
         f("VRScale", vr->m_VRScale);
         f("IPDScale", vr->m_IpdScale);
         b("6DOF", vr->m_6DOF);
+        b("RoomScale", vr->m_RoomScale);
+        b("ApplyPitchAndRollPortalRotationOffset", vr->m_ApplyPitchAndRollPortalRotationOffset);
+        f("VignetteWalking", vr->m_VignetteWalking);
+        f("VignetteAfterPortal", vr->m_VignetteAfterPortal);
         m_Bindings["AimMode"] = { [vr] { return (double)vr->m_AimMode; }, [vr](double v) { vr->m_AimMode = (int)v; }, true, false };
         // Only read when the game starts, so the new value is saved but not applied live.
         m_Bindings["AntiAliasing"] = { [vr] { return (double)vr->m_AntiAliasing; }, {}, true, false };

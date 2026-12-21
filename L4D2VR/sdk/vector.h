@@ -719,6 +719,14 @@ public:
 	vec_t		m[4][4];
 };
 
+inline VMatrix& VMatrix::operator=(const VMatrix& mOther)
+{
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			m[row][column] = mOther.m[row][column];
+	return *this;
+}
+
 inline const matrix3x4_t& VMatrix::As3x4() const
 {
 	return *((const matrix3x4_t*)this);

@@ -213,6 +213,10 @@ void VR::Update()
 
     const bool menuOpen = m_Game->m_VguiSurface->IsCursorVisible();
     if (menuOpen) {
+        HideVignette();
+        HideAimDot();
+        HideWallFade();
+        m_RoomScaleHasReference = false;
         // the settings panel sits in front of the menu, so a controller pointing at it wins
         if (!ProcessSettingsInput())
             ProcessMenuInput();
@@ -662,6 +666,25 @@ void VR::ProcessInput()
         m_RotationOffset.y -= 360 * std::floor(m_RotationOffset.y / 360);
     }
 
+    // Turn the camera upright again after a portal tilted it. Independent of the frame rate.
+    if (m_RotationOffset.x != 0.0f || m_RotationOffset.z != 0.0f)
+    {
+        const float speed = std::clamp(m_CameraUprightRecoverySpeed, 0.01f, 1.0f);
+        const float keep = powf(1.0f - speed, (std::min)(deltaTime, 100.0f) / 11.1f);
+        m_RotationOffset.x *= keep;
+        m_RotationOffset.z *= keep;
+        if (std::fabs(m_RotationOffset.x) < 0.05f) m_RotationOffset.x = 0;
+        if (std::fabs(m_RotationOffset.z) < 0.05f) m_RotationOffset.z = 0;
+    }
+
+    vr::InputAnalogActionData_t walkData;
+    float walkAmount = 0.0f;
+    if (GetAnalogActionData(m_ActionWalk, walkData))
+        walkAmount = (std::min)(1.0f, sqrtf(walkData.x * walkData.x + walkData.y * walkData.y));
+    UpdateVignette(walkAmount < 0.15f ? 0.0f : walkAmount);
+    m_WalkStickActive = walkAmount >= 0.15f;
+    UpdateWallFade();
+
     if (PressedDigitalAction(m_ActionPrimaryAttack))
     {
         m_Game->ClientCmd_Unrestricted("+attack");
@@ -895,10 +918,7 @@ Vector VR::GetRightControllerAbsPos(Vector eyePosition)
         offset = m_SetupOrigin;
     }
 
-    Vector position = offset + m_RightControllerPosRel;
-
-    if (m_6DOF)
-        position += m_HmdPosRelative;
+    Vector position = offset + m_RightControllerPosRel + GetHeadOffset();
 
     return position;
 }
@@ -942,6 +962,7 @@ void VR::UpdateHMDAngles() {
 
 void VR::ResetPosition()
 {
+    m_RoomScaleLeftover = Vector(0, 0, 0);
     m_Center = m_HmdPose.TrackedDevicePos;
 }
 
@@ -952,10 +973,21 @@ void VR::UpdateTracking()
     int playerIndex = m_Game->m_EngineClient->GetLocalPlayer();
     C_BasePlayer* localPlayer = (C_BasePlayer*)m_Game->GetClientEntity(playerIndex);
     if (!localPlayer)
+    {
+        HideAimDot();
+        HideVignette();
+        HideWallFade();
+        m_RoomScaleLeftover = Vector(0, 0, 0);
         return;
+    }
 
     // HMD tracking
     Vector hmdPosLocal = m_HmdPose.TrackedDevicePos;
+    if (IsRoomScaleDriving())
+    {
+        m_Center.x = hmdPosLocal.x;
+        m_Center.y = hmdPosLocal.y;
+    }
     Vector hmdPosCentered = hmdPosLocal - m_Center;
 
     m_HmdPosRelativeRaw = hmdPosCentered;
@@ -983,32 +1015,6 @@ void VR::UpdateTracking()
     // TODO: Get roomscale to work while using thumbstick
     if ((cameraFollowing < 0 && cameraDistance > 1) || (m_PushingThumbstick))
         m_RoomscaleActive = false;*/
-
-    m_AimPos = Trace((uint32_t*)localPlayer);
-
-    if (m_AimMode == 2) {
-        C_Portal_Player* portalPlayer = (C_Portal_Player*)localPlayer;
-
-        auto activeWeaponAddr = (*(int(__thiscall**)(void*))(*(uintptr_t*)portalPlayer + 968))(portalPlayer);
-        //auto activeWeaponAddr = (*(int(__thiscall**)(void*))(*(uintptr_t*)m_Game->m_Offsets->GetActivePortalWeapon.address))(portalPlayer);
-
-        if (activeWeaponAddr && m_DrawCrosshair) {
-            CWeaponPortalBase* activeWeapon = (CWeaponPortalBase*)activeWeaponAddr;
-
-            if (portalPlayer->m_PointLaser) {
-                portalPlayer->m_PointLaser->SetControlPoint(1, m_AimPos);
-                portalPlayer->m_PointLaser->SetControlPoint(2, m_Game->m_singlePlayerPortalColors[activeWeapon->m_iLastFiredPortal] * 0.5f);
-            }
-            else {
-                std::cout << "Creating Point Laser Beam Sight Thingy" << "\n";
-                m_Game->m_Hooks->CreatePingPointer(localPlayer, m_AimPos);
-            }
-        }
-        else if (portalPlayer->m_PointLaser){
-            portalPlayer->m_PointLaser->StopEmission(false, true, false);
-            portalPlayer->m_PointLaser = NULL;
-        }
-    }
 
     // Check if camera is clipping inside wall
     /*CGameTrace trace;
@@ -1082,7 +1088,7 @@ void VR::UpdateTracking()
     QAngle::VectorAngles(m_RightControllerForward, m_RightControllerUp, m_RightControllerAngAbs);
     m_RightControllerAngAbs.Normalize();
 
-    PositionAngle viewmodelOffset = PositionAngle{ {4.5, -1, 1.5}, {0,0,0} };
+    PositionAngle viewmodelOffset = PositionAngle{ {16.5, 7, -7}, {0,0,0} };   // Portal 2 gun in the hand, measured in the headset
 
     // Apply both hardcoded and custom (from config) viewmodel offsets here:
     m_ViewmodelPosOffset = viewmodelOffset.position + m_ViewmodelPosCustomOffset;
@@ -1103,6 +1109,8 @@ void VR::UpdateTracking()
     // Viewmodel roll offset
     m_ViewmodelRight = VectorRotate(m_ViewmodelRight, m_ViewmodelForward, m_ViewmodelAngOffset.z);
     m_ViewmodelUp = VectorRotate(m_ViewmodelUp, m_ViewmodelForward, m_ViewmodelAngOffset.z);
+
+    UpdateAim(localPlayer);
 }
 
 Vector VR::GetViewAngle()
@@ -1112,10 +1120,7 @@ Vector VR::GetViewAngle()
 
 Vector VR::GetViewOrigin(Vector setupOrigin)
 {
-    Vector center = setupOrigin;
-
-    if (m_6DOF)
-        center += m_HmdPosRelative;
+    Vector center = setupOrigin + GetHeadOffset();
 
     return center + (m_HmdForward * -(m_EyeZ * m_VRScale));
 }
@@ -1136,9 +1141,51 @@ Vector VR::GetViewOriginRight(Vector setupOrigin)
     return viewOriginRight;
 }
 
+// Is there a portal between the body and this point, i.e. has a hand or the head gone through it?
+// If so, `matrix` takes positions on this side to the other side.
+bool VR::PortalBetween(const Vector &point, VMatrix &matrix)
+{
+    if (!m_RoomScalePortals)
+        return false;
+
+    void *player = m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer());
+    if (!player)
+        return false;
+
+    CTraceFilterSkipNPCsAndPlayers filter((IHandleEntity*)player, 0);
+    Ray_t ray;
+    ray.Init(m_SetupOrigin + Vector(0, 0, GetHeadOffset().z), point);
+    CGameTrace trace;
+    m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT | MASK_SHOT_HULL, &filter, &trace);
+    if (!trace.DidHit())
+        return false;
+
+    float limit = trace.fraction + 0.01f;
+    CPortal_Base2D *portal = (CPortal_Base2D*)m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(ray, limit);
+    if (!portal)
+        return false;
+
+    matrix = portal->MatrixThisToLinked();
+    return true;
+}
+
+// Moves a shot that starts past a portal to the other side of it.
+void VR::ShotThroughPortal(Vector &start, Vector &direction)
+{
+    VMatrix matrix;
+    if (!PortalBetween(start, matrix))
+        return;
+
+    const Vector moved = matrix * start;
+    direction = matrix * (start + direction) - moved;
+    start = moved;
+}
+
 Vector VR::Trace(uint32_t* localPlayer) {
     Vector vecStart = GetRightControllerAbsPos();
-    Vector vecEnd = vecStart + m_RightControllerForward * MAX_TRACE_LENGTH;
+    Vector direction = m_RightControllerForward;
+    ShotThroughPortal(vecStart, direction);
+    Vector vecEnd = vecStart + direction * MAX_TRACE_LENGTH;
 
     CGameTrace trace;
     Ray_t ray;
@@ -1320,12 +1367,489 @@ Vector VR::TraceEye(uint32_t* localPlayer, Vector cameraPos, Vector eyePos, QAng
         m_Game->m_Hooks->UTIL_Portal_AngleTransform(matrix, eyeAngle, newAngle);*/
         eyeAngle = TransformAnglesToWorldSpace(eyeAngle, matrix.As3x4());
 
-        return matrix * vHitPoint;
+        return matrix * (m_RoomScalePortals ? eyePos : vHitPoint);
 
         //return pPortal->MatrixThisToLinked() * vHitPoint;
     }
 
     return eyePos;
+}
+
+// ---------------------------------------------------------------- Room-scale
+// Based on the collision-aware room-scale of the portal2vr room-scale fork, reworked: head movement is measured in
+// tracking space (so turning and portals need no special handling) and memory is only written after checking it.
+
+namespace
+{
+    // Offsets into the player entities of the current Portal 2 build (from the room-scale fork).
+    constexpr int kServerAbsOrigin = 0x1CC;     // CBaseEntity::m_vecAbsOrigin (sdk_server.h)
+    constexpr int kServerOrigin = 0x2BC;
+    constexpr int kClientOrigin = 0x12C;
+
+    constexpr unsigned int kPlayerSolidMask = 0x201400B;    // MASK_PLAYERSOLID
+    constexpr float kMaxMovePerTick = 24.0f;    // more isn't walking (tracking glitch); stays below the portal threshold
+    constexpr float kStepHeight = 18.0f;
+
+    bool IsFiniteVector(const Vector &v)
+    {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    }
+
+    float SquaredDistance(const Vector &a, const Vector &b)
+    {
+        const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+        return x * x + y * y + z * z;
+    }
+
+    void LogRoomScale(bool ok, const Vector &abs, const Vector &server, const Vector &client)
+    {
+        static bool logged[2] = {};
+        if (logged[ok])
+            return;
+        logged[ok] = true;
+
+        std::ofstream log("VR\\roomscale.log", std::ios::app);
+        log << (ok ? "room-scale active" : "room-scale OFF: player position fields don't match")
+            << " | server abs " << abs.x << " " << abs.y << " " << abs.z
+            << " | server +0x2BC " << server.x << " " << server.y << " " << server.z
+            << " | client +0x12C " << client.x << " " << client.y << " " << client.z << "\n";
+    }
+}
+
+Vector VR::GetHeadOffset() const
+{
+    if (!m_6DOF)
+        return Vector(0, 0, 0);
+
+    // While room-scale moves the player, the horizontal part is already in the player's position.
+    if (IsRoomScaleDriving())
+        return Vector(m_RoomScaleLeftover.x, m_RoomScaleLeftover.y, m_HmdPosRelative.z);
+
+    return m_HmdPosRelative;
+}
+
+// Sweeps the player's box along delta: slides along walls and steps up onto low ledges.
+Vector VR::SlideMove(IHandleEntity *passEntity, const Vector &start, const Vector &delta)
+{
+    CTraceFilterSkipNPCsAndPlayers filter(passEntity, 0);
+    Vector mins(-16, -16, 0);
+    Vector maxs(16, 16, 72);
+
+    auto sweep = [&](const Vector &from, const Vector &to, CGameTrace &trace)
+    {
+        Ray_t ray;
+        ray.Init(from, to, mins, maxs);
+        m_Game->m_EngineTrace->TraceRay(ray, kPlayerSolidMask, &filter, &trace);
+    };
+
+    CGameTrace trace;
+    sweep(start, start, trace);
+    if (trace.startsolid)
+    {
+        maxs.z = 36;            // ducked
+        sweep(start, start, trace);
+        if (trace.startsolid)
+            return start;       // stuck: leave it to the game
+    }
+
+    Vector pos = start;
+    Vector move = delta;
+    for (int bump = 0; bump < 4; ++bump)
+    {
+        sweep(pos, pos + move, trace);
+        if (trace.allsolid)
+            break;
+
+        pos = trace.endpos;
+        if (trace.fraction >= 1.0f)
+            break;
+
+        move = move * (1.0f - trace.fraction);
+        const Vector normal = trace.plane.normal;
+
+        if (normal.z < 0.7f && normal.z > -0.7f)
+        {
+            // Try to step onto it: up, forward, down again.
+            CGameTrace up, forward, down;
+            sweep(pos, pos + Vector(0, 0, kStepHeight), up);
+            if (!up.startsolid)
+            {
+                const Vector raised = up.endpos;
+                sweep(raised, raised + move, forward);
+                if (!forward.startsolid && forward.fraction > 0.01f)
+                {
+                    const Vector ahead = forward.endpos;
+                    sweep(ahead, ahead - Vector(0, 0, raised.z - pos.z), down);
+                    if (!down.startsolid && down.fraction < 1.0f && down.plane.normal.z > 0.7f)
+                    {
+                        pos = down.endpos;
+                        move = move * (1.0f - forward.fraction);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        const float into = DotProduct(move, normal);
+        move = move - normal * (into * 1.001f);
+        if (DotProduct(move, delta) <= 0.0f)
+            break;              // don't bounce back out of a corner
+    }
+
+    return pos;
+}
+
+// Called once per server tick, before the game runs the player's commands.
+void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandleEntity *passEntity)
+{
+    if (!m_IsVREnabled || !m_RoomScale || !m_6DOF || !serverPlayer || !clientPlayer)
+    {
+        m_RoomScaleDriving = false;
+        m_RoomScaleHasReference = false;
+        m_RoomScalePushing = false;
+        m_RoomScaleLeftover = Vector(0, 0, 0);
+        return;
+    }
+
+    Vector &absOrigin = *reinterpret_cast<Vector *>(serverPlayer + kServerAbsOrigin);
+    Vector &serverOrigin = *reinterpret_cast<Vector *>(serverPlayer + kServerOrigin);
+    Vector &clientOrigin = *reinterpret_cast<Vector *>(clientPlayer + kClientOrigin);
+
+    // All three must describe the same place, otherwise the offsets don't fit this game build (or the player is
+    // being flung and the client lags behind). Writing anyway would corrupt memory.
+    const bool fieldsMatch = IsFiniteVector(absOrigin) && IsFiniteVector(serverOrigin) && IsFiniteVector(clientOrigin)
+        && SquaredDistance(serverOrigin, absOrigin) < 8.0f * 8.0f
+        && SquaredDistance(clientOrigin, absOrigin) < 64.0f * 64.0f;
+
+    LogRoomScale(fieldsMatch, absOrigin, serverOrigin, clientOrigin);
+    m_RoomScaleDriving = fieldsMatch;
+    if (!fieldsMatch)
+    {
+        m_RoomScaleHasReference = false;
+        m_RoomScalePushing = false;
+        m_RoomScaleLeftover = Vector(0, 0, 0);
+        return;
+    }
+
+    // Teleported (checkpoint, level change): forget the stuck part of a lean.
+    if (SquaredDistance(absOrigin, m_RoomScaleLastBody) > 100.0f * 100.0f)
+        m_RoomScaleLeftover = Vector(0, 0, 0);
+
+    float behind = sqrtf(m_RoomScaleLeftover.x * m_RoomScaleLeftover.x + m_RoomScaleLeftover.y * m_RoomScaleLeftover.y);
+
+    // What the game's movement covered since the last tick no longer has to be made up.
+    if (m_RoomScalePushing && behind > 0.0f)
+    {
+        const Vector toHead = m_RoomScaleLeftover * (1.0f / behind);
+        const Vector moved = absOrigin - m_RoomScaleLastBody;
+        const float covered = std::clamp(moved.x * toHead.x + moved.y * toHead.y, 0.0f, behind);
+        m_RoomScaleLeftover = m_RoomScaleLeftover - toHead * covered;
+        behind -= covered;
+    }
+    m_RoomScaleLastBody = absOrigin;
+
+    // Engine traces don't see the hole a portal cuts in a wall, but the game's movement does. Once the head is
+    // well past the body, walk the body after it until it has caught up. Below that, the head can peek.
+    constexpr float kPushStart = 24.0f, kPushStop = 2.0f;
+    if (!m_RoomScalePortals || m_WalkStickActive || behind < kPushStop)
+        m_RoomScalePushing = false;
+    else if (behind > kPushStart)
+        m_RoomScalePushing = true;
+
+    const Vector head = m_HmdPose.TrackedDevicePos;
+    if (!m_RoomScaleHasReference)
+    {
+        m_RoomScalePrevHead = head;
+        m_RoomScaleHasReference = true;
+        return;
+    }
+
+    Vector move = head - m_RoomScalePrevHead;
+    move.z = 0;
+    VectorPivotXY(move, { 0, 0, 0 }, m_RotationOffset.y);
+    move = move * m_VRScale;
+
+    const float lengthSqr = move.x * move.x + move.y * move.y;
+    if (lengthSqr < 0.01f)
+        return;                 // keep the reference, so slow movement adds up
+
+    m_RoomScalePrevHead = head;
+    if (lengthSqr > kMaxMovePerTick * kMaxMovePerTick)
+        return;
+
+    // Where the head wants the body: this movement plus whatever a wall held back earlier. The view shows the
+    // head there either way (GetHeadOffset), so the body catching up is invisible.
+    Vector wanted = m_RoomScaleLeftover + move;
+    wanted.z = 0;
+
+    // Not while walking with the stick, or catching up would work against it.
+    Vector step = m_WalkStickActive ? move : wanted;
+    const float stepLength = sqrtf(step.x * step.x + step.y * step.y);
+    if (stepLength > kMaxMovePerTick)
+        step = step * (kMaxMovePerTick / stepLength);
+
+    const Vector start = absOrigin;
+    Vector target = SlideMove(passEntity, start, step);
+    if (!IsFiniteVector(target))
+        target = start;
+
+    Vector leftover = wanted - (target - start);
+    leftover.z = 0;
+    constexpr float kMaxLeftover = 40.0f;
+    const float leftoverLength = sqrtf(leftover.x * leftover.x + leftover.y * leftover.y);
+    if (leftoverLength > kMaxLeftover)
+        leftover = leftover * (kMaxLeftover / leftoverLength);
+    m_RoomScaleLeftover = leftover;
+
+    if (SquaredDistance(target, start) < 0.0001f)
+        return;
+
+    serverOrigin = target;
+    clientOrigin = target;
+    m_RoomScaleLastBody = target;
+}
+
+// ---------------------------------------------------------------- Fade when the head is in a wall
+void VR::HideWallFade()
+{
+    if (m_WallFadeHandle != vr::k_ulOverlayHandleInvalid)
+        m_Overlay->HideOverlay(m_WallFadeHandle);
+}
+
+void VR::UpdateWallFade()
+{
+    // Only when the head is somewhere the body couldn't follow: how far is it (with a margin for the near
+    // clipping plane) beyond the first wall between the two?
+    float alpha = 0.0f;
+    const Vector lean(m_RoomScaleLeftover.x, m_RoomScaleLeftover.y, 0);
+    const float length = sqrtf(lean.x * lean.x + lean.y * lean.y);
+    const int playerIndex = m_Game->m_EngineClient->GetLocalPlayer();
+    void *player = m_Game->GetClientEntity(playerIndex);
+    if (IsRoomScaleDriving() && length > 1.0f && player)
+    {
+        CTraceFilterSkipNPCsAndPlayers filter((IHandleEntity*)player, 0);
+        const Vector start = m_SetupOrigin + Vector(0, 0, m_HmdPosRelative.z);
+        Ray_t ray;
+        ray.Init(start, start + lean, Vector(-7, -7, -4), Vector(7, 7, 4));
+        CGameTrace trace;
+        m_Game->m_EngineTrace->TraceRay(ray, 0x4003, &filter, &trace);   // solid, moving brushes, windows
+        Ray_t line;
+        line.Init(start, start + lean * (1.0f + 16.0f / length));     // past the head: the box below touches the wall first
+        float limit = 1.0f;
+        const bool throughPortal = m_RoomScalePortals && m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(line, limit);
+        if (!trace.startsolid && !throughPortal)
+            alpha = std::clamp(length * (1.0f - trace.fraction) / 4.0f, 0.0f, 1.0f);
+    }
+    if (alpha <= 0.0f)
+        return HideWallFade();
+
+    if (m_WallFadeHandle == vr::k_ulOverlayHandleInvalid)
+    {
+        if (m_Overlay->CreateOverlay("WallFadeOverlayKey", "WallFadeOverlay", &m_WallFadeHandle) != vr::VROverlayError_None)
+        {
+            m_WallFadeHandle = vr::k_ulOverlayHandleInvalid;
+            return;
+        }
+        std::vector<uint8_t> black(4 * 4 * 4, 0);
+        for (size_t i = 3; i < black.size(); i += 4)
+            black[i] = 255;
+        const vr::HmdMatrix34_t inFront = { 1, 0, 0, 0,   0, 1, 0, 0,   0, 0, 1, -0.5f };
+        m_Overlay->SetOverlayTransformTrackedDeviceRelative(m_WallFadeHandle, vr::k_unTrackedDeviceIndex_Hmd, &inFront);
+        m_Overlay->SetOverlayWidthInMeters(m_WallFadeHandle, 4.0f);
+        m_Overlay->SetOverlaySortOrder(m_WallFadeHandle, 2);
+        m_Overlay->SetOverlayRaw(m_WallFadeHandle, black.data(), 4, 4, 4);
+    }
+    m_Overlay->SetOverlayAlpha(m_WallFadeHandle, alpha);
+    m_Overlay->ShowOverlay(m_WallFadeHandle);
+}
+
+// ---------------------------------------------------------------- Aim
+void VR::UpdateAim(void *localPlayer)
+{
+    m_AimPos = Trace((uint32_t*)localPlayer);
+
+    C_Portal_Player *portalPlayer = (C_Portal_Player*)localPlayer;
+    // C_BasePlayer::GetActiveWeapon
+    auto activeWeaponAddr = (*(int(__thiscall**)(void*))(*(uintptr_t*)portalPlayer + 968))(portalPlayer);
+
+    UpdateAimDot(activeWeaponAddr != 0);
+
+    if (m_RecreateBeam) {
+        m_RecreateBeam = false;
+        if (portalPlayer->m_PointLaser) {
+            portalPlayer->m_PointLaser->StopEmission(false, true, false);
+            portalPlayer->m_PointLaser = NULL;
+        }
+    }
+
+    if (m_AimMode == 2 && activeWeaponAddr && m_DrawCrosshair) {
+        CWeaponPortalBase *activeWeapon = (CWeaponPortalBase*)activeWeaponAddr;
+
+        if (portalPlayer->m_PointLaser) {
+            portalPlayer->m_PointLaser->SetControlPoint(1, m_AimPos);
+            portalPlayer->m_PointLaser->SetControlPoint(2, m_Game->m_singlePlayerPortalColors[activeWeapon->m_iLastFiredPortal] * 0.5f);
+        }
+        else {
+            m_Game->m_Hooks->CreatePingPointer(localPlayer, m_AimPos);
+        }
+    }
+    else if (portalPlayer->m_PointLaser) {
+        portalPlayer->m_PointLaser->StopEmission(false, true, false);
+        portalPlayer->m_PointLaser = NULL;
+    }
+
+    // One line whenever what the laser depends on changes, to see why it is missing.
+    const int state = (activeWeaponAddr ? 1 : 0) | (m_DrawCrosshair ? 2 : 0) | (portalPlayer->m_PointLaser ? 4 : 0) | (m_AimMode << 3);
+    static int lastState = -1;
+    static int lines = 0;
+    if (state != lastState && lines < 40) {
+        lastState = state;
+        ++lines;
+        std::ofstream log("VR\\aim.log", lines == 1 ? std::ios::trunc : std::ios::app);
+        log << "AimMode=" << m_AimMode << " gun=" << (activeWeaponAddr != 0) << " crosshairAllowed=" << m_DrawCrosshair
+            << " beamExists=" << (portalPlayer->m_PointLaser != NULL) << "\n";
+    }
+}
+
+void VR::HideAimDot()
+{
+    if (m_AimDotHandle != vr::k_ulOverlayHandleInvalid)
+        m_Overlay->HideOverlay(m_AimDotHandle);
+}
+
+// Adapted from portal_reloaded_vr (originally Portal: Revolution VR). Doesn't depend on any game particle.
+void VR::UpdateAimDot(bool hasGun)
+{
+    if (!hasGun || m_AimMode != 1 || !m_Poses[vr::k_unTrackedDeviceIndex_Hmd].bPoseIsValid)
+        return HideAimDot();
+
+    if (m_AimDotHandle == vr::k_ulOverlayHandleInvalid)
+    {
+        // A white dot with a dark edge, visible on any background.
+        constexpr int size = 32;
+        constexpr float pixel = 2.0f / size;
+        std::vector<uint8_t> pixels(size * size * 4);
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                const float dx = (x + 0.5f) * pixel - 1, dy = (y + 0.5f) * pixel - 1;
+                const float radius = sqrtf(dx * dx + dy * dy);
+                uint8_t *rgba = &pixels[(y * size + x) * 4];
+                rgba[0] = rgba[1] = rgba[2] = static_cast<uint8_t>(255 * std::clamp((0.7f - radius) / pixel + 0.5f, 0.0f, 1.0f));
+                rgba[3] = static_cast<uint8_t>(255 * std::clamp((0.95f - radius) / pixel + 0.5f, 0.0f, 1.0f));
+            }
+        }
+        if (m_Overlay->CreateOverlay("AimDotOverlayKey", "AimDotOverlay", &m_AimDotHandle) != vr::VROverlayError_None)
+        {
+            m_AimDotHandle = vr::k_ulOverlayHandleInvalid;
+            return;
+        }
+        m_Overlay->SetOverlaySortOrder(m_AimDotHandle, 1);      // above the vignette
+
+        // A picture of your own replaces the dot.
+        std::error_code error;
+        const std::filesystem::path image = std::filesystem::absolute("VR\\crosshair.png", error);
+        m_AimDotIsImage = !error && std::filesystem::exists(image, error)
+            && m_Overlay->SetOverlayFromFile(m_AimDotHandle, image.string().c_str()) == vr::VROverlayError_None;
+        if (!m_AimDotIsImage)
+            m_Overlay->SetOverlayRaw(m_AimDotHandle, pixels.data(), size, size, 4);
+        m_Overlay->SetOverlayAlpha(m_AimDotHandle, m_AimDotIsImage ? 1.0f : 0.7f);
+    }
+
+    // The aim point as seen from between the eyes, in head coordinates (metres): x right, y up, z backward.
+    const Vector delta = m_AimPos - GetViewOrigin(m_SetupOrigin);
+    const float offset[3] = { DotProduct(delta, m_HmdRight) / m_VRScale, DotProduct(delta, m_HmdUp) / m_VRScale,
+                              -DotProduct(delta, m_HmdForward) / m_VRScale };
+    const float length = sqrtf(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]);
+    if (length < 0.05f)
+        return HideAimDot();
+
+    // Turned towards the eyes, and sized with the distance so it always looks the same size.
+    const float distance = (std::min)(length, 100.0f);
+    const float z[3] = { -offset[0] / length, -offset[1] / length, -offset[2] / length };
+    const float flat = sqrtf(z[0] * z[0] + z[2] * z[2]);
+    const float x[3] = { flat > 0.001f ? z[2] / flat : 1.0f, 0.0f, flat > 0.001f ? -z[0] / flat : 0.0f };
+    const float y[3] = { z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0] };
+    const float position[3] = { -z[0] * distance, -z[1] * distance, m_EyeZ - z[2] * distance };
+
+    const vr::HmdMatrix34_t &head = m_Poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking;
+    vr::HmdMatrix34_t transform;
+    const float *columns[4] = { x, y, z, position };
+    for (int row = 0; row < 3; ++row)
+    {
+        for (int column = 0; column < 4; ++column)
+        {
+            const float *c = columns[column];
+            transform.m[row][column] = head.m[row][0] * c[0] + head.m[row][1] * c[1] + head.m[row][2] * c[2];
+        }
+        transform.m[row][3] += head.m[row][3];
+    }
+
+    m_Overlay->SetOverlayTransformAbsolute(m_AimDotHandle, vr::VRCompositor()->GetTrackingSpace(), &transform);
+    const float size = (m_AimDotIsImage ? 0.05f : 0.008f) * std::clamp(m_CrosshairSize, 0.1f, 5.0f);
+    m_Overlay->SetOverlayWidthInMeters(m_AimDotHandle, distance * size);
+    m_Overlay->ShowOverlay(m_AimDotHandle);
+}
+
+// ---------------------------------------------------------------- Comfort vignette
+// Darkens the edge of the view. Idea and shape from Portal: Revolution VR, by way of portal_reloaded_vr.
+
+void VR::HideVignette()
+{
+    if (m_VignetteAlpha > 0.0f)
+        m_Overlay->HideOverlay(m_VignetteHandle);
+    m_VignetteAlpha = 0.0f;
+}
+
+// walkAmount: how far the walk stick is pushed, 0..1. Called once per game frame.
+void VR::UpdateVignette(float walkAmount)
+{
+    constexpr float fullTilt = 20.0f;   // degrees of camera tilt that give the full effect
+    const float tilt = (std::min)(1.0f, (std::max)(std::fabs(m_RotationOffset.x), std::fabs(m_RotationOffset.z)) / fullTilt);
+    const float alpha = std::clamp((std::max)(walkAmount * m_VignetteWalking, tilt * m_VignetteAfterPortal), 0.0f, 1.0f);
+
+    if (alpha <= 0.01f)
+        return HideVignette();
+
+    if (m_VignetteHandle == vr::k_ulOverlayHandleInvalid)
+    {
+        // A black picture with a soft round opening, fixed in front of the head.
+        constexpr int size = 256;
+        constexpr float distance = 2.0f, clearAngle = 20.0f, softAngle = 16.0f;
+
+        if (m_Overlay->CreateOverlay("VignetteOverlayKey", "VignetteOverlay", &m_VignetteHandle) != vr::VROverlayError_None)
+        {
+            m_VignetteHandle = vr::k_ulOverlayHandleInvalid;
+            return;
+        }
+
+        const vr::HmdMatrix34_t inFront = { 1, 0, 0, 0,   0, 1, 0, 0,   0, 0, 1, -distance };
+        m_Overlay->SetOverlayTransformTrackedDeviceRelative(m_VignetteHandle, vr::k_unTrackedDeviceIndex_Hmd, &inFront);
+
+        const float tanHalfFov = tanf(DEG2RAD(m_Fov) / 2);
+        const float tanHalfWidth = 1.2f * (std::max)(tanHalfFov, tanHalfFov / m_Aspect);
+        m_Overlay->SetOverlayWidthInMeters(m_VignetteHandle, 2 * distance * tanHalfWidth);
+
+        const float clearRadius = tanf(DEG2RAD(clearAngle)) / tanHalfWidth;
+        const float opaqueRadius = tanf(DEG2RAD(clearAngle + softAngle)) / tanHalfWidth;
+        std::vector<uint8_t> pixels(size * size * 4);
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                const float dx = (x + 0.5f) * 2 / size - 1, dy = (y + 0.5f) * 2 / size - 1;
+                const float t = std::clamp((sqrtf(dx * dx + dy * dy) - clearRadius) / (opaqueRadius - clearRadius), 0.0f, 1.0f);
+                pixels[(y * size + x) * 4 + 3] = static_cast<uint8_t>(255 * t * t * (3 - 2 * t));
+            }
+        }
+        m_Overlay->SetOverlayRaw(m_VignetteHandle, pixels.data(), size, size, 4);
+    }
+
+    m_Overlay->SetOverlayAlpha(m_VignetteHandle, alpha);
+    if (m_VignetteAlpha == 0.0f)
+        m_Overlay->ShowOverlay(m_VignetteHandle);
+    m_VignetteAlpha = alpha;
 }
 
 // [CONFIG PARSING UTILITY FUNCTION]
@@ -1455,6 +1979,25 @@ void VR::ParseConfigFile()
     parseOrDefault("RenderWindow", m_RenderWindow, 0);
     parseXYZOrDefaultZero("ViewmodelPosCustomOffset", m_ViewmodelPosCustomOffset);
     parseXYZOrDefaultZero("ViewmodelAngCustomOffset", m_ViewmodelAngCustomOffset);
+
+    // Added later: silently use the default when an older config.txt doesn't have them.
+    const auto parseOptional = [&](const char *key, auto &target, const auto &defaultValue)
+    {
+        if (userConfig.count(key))
+            parseOrDefault(key, target, defaultValue);
+        else
+            target = defaultValue;
+    };
+    parseOptional("RoomScale", m_RoomScale, true);
+    parseOptional("RoomScalePortals", m_RoomScalePortals, true);
+    parseOptional("PortallingDetectionDistanceThreshold", m_PortallingDetectionDistanceThreshold, 35.0f);
+    parseOptional("ApplyPitchAndRollPortalRotationOffset", m_ApplyPitchAndRollPortalRotationOffset, false);
+    parseOptional("CameraUprightRecoverySpeed", m_CameraUprightRecoverySpeed, 0.2f);
+    parseOptional("VignetteWalking", m_VignetteWalking, 0.0f);
+    parseOptional("VignetteAfterPortal", m_VignetteAfterPortal, 1.0f);
+    parseOptional("SteadyGun", m_SteadyGun, false);
+    parseOptional("GunEffectFix", m_GunEffectFix, true);
+    parseOptional("CrosshairSize", m_CrosshairSize, 1.0f);
 }
 
 void VR::WaitForConfigUpdate()

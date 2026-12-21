@@ -11,6 +11,7 @@ class Game;
 class IDirect3DTexture9;
 class IDirect3DSurface9;
 class ITexture;
+class IHandleEntity;
 
 namespace menu { class SettingsPanel; class SettingsHost; }
 
@@ -123,7 +124,37 @@ public:
 	Vector m_SetupOrigin = { 0,0,0 };
 
 	float m_HeightOffset = 0.0;
-	bool m_RoomscaleActive = false;
+
+	// Room-scale: walking in your room moves the player (with collision) instead of only the camera.
+	bool m_RoomScale = true;				// config "RoomScale"
+	bool m_RoomScaleDriving = false;		// the last server tick could move the player; if not, the camera follows the head as before
+	bool m_RoomScaleHasReference = false;
+	Vector m_RoomScalePrevHead = { 0,0,0 };	// head position (tracking space) already turned into player movement
+	Vector m_RoomScaleLeftover = { 0,0,0 };	// how far the head is past where the body could go (walls), game units
+	Vector m_RoomScaleLastBody = { 0,0,0 };
+	bool m_WalkStickActive = false;
+	bool m_RoomScalePortals = true;			// config "RoomScalePortals": walk and peek through portals
+	bool m_RoomScalePushing = false;		// the body is blocked: let the game's own movement follow the head
+	vr::VROverlayHandle_t m_WallFadeHandle = vr::k_ulOverlayHandleInvalid;
+	void UpdateWallFade();
+	void HideWallFade();
+
+	bool m_RecreateBeam = false;
+	bool m_SteadyGun = false;				// config "SteadyGun": no gun bob / lag
+	bool m_GunEffectFix = true;			// config "GunEffectFix": effects stay on the gun
+	float m_CrosshairSize = 1.0f;
+	bool m_AimDotIsImage = false;
+
+	// Portals
+	float m_PortallingDetectionDistanceThreshold = 35.0f;
+	bool m_ApplyPitchAndRollPortalRotationOffset = false;
+	float m_CameraUprightRecoverySpeed = 0.2f;	// share of the remaining tilt removed every 1/90 s
+
+	// Comfort vignette
+	float m_VignetteWalking = 0.0f;			// 0 = off, 1 = black
+	float m_VignetteAfterPortal = 1.0f;
+	vr::VROverlayHandle_t m_VignetteHandle = vr::k_ulOverlayHandleInvalid;
+	float m_VignetteAlpha = 0.0f;
 
 	Vector m_LeftControllerPosAbs;											
 	QAngle m_LeftControllerAngAbs;
@@ -266,11 +297,25 @@ public:
 	void UpdateTracking();
 	Vector GetViewAngle();
 	Vector GetViewOrigin(Vector setupOrigin);
+	bool PortalBetween(const Vector &point, VMatrix &matrix);
+	void ShotThroughPortal(Vector &start, Vector &direction);
 	Vector GetViewOriginLeft(Vector setupOrigin);
 	Vector GetViewOriginRight(Vector setupOrigin);
 	bool PressedDigitalAction(vr::VRActionHandle_t &actionHandle, bool checkIfActionChanged = false);
 	bool GetAnalogActionData(vr::VRActionHandle_t &actionHandle, vr::InputAnalogActionData_t &analogDataOut);
 	void ResetPosition();
+	bool IsRoomScaleDriving() const { return m_RoomScale && m_6DOF && m_RoomScaleDriving; }
+	Vector GetHeadOffset() const;		// what the head's position adds to the camera and the controllers
+	void MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandleEntity *passEntity);
+	Vector SlideMove(IHandleEntity *passEntity, const Vector &start, const Vector &delta);
+	void UpdateVignette(float walkAmount);
+
+	// Aim: a dot drawn by SteamVR where the shot would land, plus the game's beam in AimMode 2.
+	vr::VROverlayHandle_t m_AimDotHandle = vr::k_ulOverlayHandleInvalid;
+	void UpdateAim(void *localPlayer);
+	void UpdateAimDot(bool hasGun);
+	void HideAimDot();
+	void HideVignette();
 	void GetPoseData(vr::TrackedDevicePose_t &poseRaw, TrackedDevicePoseData &poseOut);
 	void ParseConfigFile();
 	void WaitForConfigUpdate();

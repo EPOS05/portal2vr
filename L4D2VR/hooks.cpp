@@ -5,7 +5,10 @@
 #include "sdk_server.h"
 #include "vr.h"
 #include "offsets.h"
+#include "sigscanner.h"
+#include <fstream>
 #include <iostream>
+#include <algorithm>
 
 Hooks::Hooks(Game *game)
 {
@@ -21,6 +24,7 @@ Hooks::Hooks(Game *game)
 	m_PushedHud = true;
 
 	initSourceHooks();
+	initViewModelHooks();
 
 	//hkGetRenderTarget.enableHook();
 	hkCalcViewModelView.enableHook();
@@ -55,7 +59,6 @@ Hooks::Hooks(Game *game)
 
 	hkSetDrawOnlyForSplitScreenUser.enableHook();
 	//kClientThink.enableHook();
-	hkPrecache.enableHook();
 	hkCHudCrosshair_ShouldDraw.enableHook();
 }
 
@@ -164,8 +167,6 @@ int Hooks::initSourceHooks()
 	// Laser Pointer
 	GetPortalPlayer = (tGetPortalPlayer)m_Game->m_Offsets->GetPortalPlayer.address;
 	CreatePingPointer = (tCreatePingPointer)m_Game->m_Offsets->CreatePingPointer.address;
-	PrecacheParticleSystem = (tPrecacheParticleSystem)m_Game->m_Offsets->PrecacheParticleSystem.address;
-	hkPrecache.createHook((LPVOID)(m_Game->m_Offsets->Precache.address), &dPrecache);
 	hkSetDrawOnlyForSplitScreenUser.createHook((LPVOID)m_Game->m_Offsets->SetDrawOnlyForSplitScreenUser.address, &dSetDrawOnlyForSplitScreenUser);
 	hkCHudCrosshair_ShouldDraw.createHook((LPVOID)m_Game->m_Offsets->CHudCrosshair_ShouldDraw.address, &dCHudCrosshair_ShouldDraw);
 
@@ -181,12 +182,87 @@ bool __fastcall Hooks::dCHudCrosshair_ShouldDraw(void* ecx, void* edx) {
 
 	m_VR->m_DrawCrosshair = shouldDraw;
 
-	return ((m_VR->m_AimMode == 1) ? shouldDraw : false);
+	return false;
 }
 
-void __fastcall Hooks::dPrecache(void* ecx, void* edx) {
-	hkPrecache.fOriginal(ecx);
-	PrecacheParticleSystem("robot_point_beam");
+// Signatures from portal_reloaded_vr (bob, lag) and the portal2vr dxvk 2.7.1 fork (attachments).
+void Hooks::initViewModelHooks()
+{
+	std::ofstream log("VR\\viewmodel.log", std::ios::trunc);
+
+	const auto install = [&log](const char *name, auto &hook, const char *signature, auto detour)
+	{
+		void *target = SigScanner::FindUnique("client.dll", signature);
+		const bool ok = target && !hook.createHook(target, reinterpret_cast<LPVOID>(detour)) && !hook.enableHook();
+		log << name << (ok ? ": hooked" : ": not found in this game version, left as it was") << "\n";
+	};
+
+	install("gun lag", hkCalcViewModelLag,
+		"53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 83 EC 3C 56 6A 00 6A 00 8D 45 E8 8B F1 8B 4B 0C 50 51 E8 ? ? ? ? 8B 15 ? ? ? ? F3 0F 10 42 10",
+		&dCalcViewModelLag);
+	install("gun bob", hkAddViewmodelBob,
+		"55 8B EC 83 EC 7C 53 8B 5D 10 56 57 8D 45 E8 50 8B F1 8D 4D D0 51 8D 55 F4 52 53 E8 ? ? ? ? 8B 06 8B 90 C0 04 00 00",
+		&dAddViewmodelBob);
+	install("gun effect position", hkFormatViewModelAttachment,
+		"55 8B EC 8B 45 08 83 EC 28 53 56 57 33 FF 85 C0",
+		&dFormatViewModelAttachment);
+}
+
+// In VR the gun stays where the hand is: no trailing behind turns, no swinging while walking.
+void __fastcall Hooks::dCalcViewModelLag(void *ecx, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles)
+{
+	if (!m_VR->m_IsVREnabled || !m_VR->m_SteadyGun)
+		hkCalcViewModelLag.fOriginal(ecx, origin, angles, originalAngles);
+}
+
+void __fastcall Hooks::dAddViewmodelBob(void *ecx, void *edx, void *viewModel, Vector &origin, QAngle &angles)
+{
+	if (!m_VR->m_IsVREnabled || !m_VR->m_SteadyGun)
+		hkAddViewmodelBob.fOriginal(ecx, viewModel, origin, angles);
+}
+
+// The game shifts effects on the gun to make up for a separate viewmodel field of view; VR has none.
+void __cdecl Hooks::dFormatViewModelAttachment(void *player, Vector &origin, bool inverse)
+{
+	if (!m_VR->m_IsVREnabled || !m_VR->m_GunEffectFix)
+		hkFormatViewModelAttachment.fOriginal(player, origin, inverse);
+}
+
+// The laser beam only shows if its particle system is in the level's "ParticleEffectNames" string table. The server
+// has several identical helpers that add to a string table, each to a different one, so pick ours by the table's name.
+void Hooks::PrecacheLaserParticle()
+{
+	static const std::vector<int> candidates = SigScanner::FindAll("server.dll",
+		"55 8B EC 8B 0D ? ? ? ? 8B 55 08 8B 01 8B 40 20 6A 00 6A FF", 10);
+	static bool logged = false;
+
+	uint8_t *server = reinterpret_cast<uint8_t *>(GetModuleHandle("server.dll"));
+	for (int offset : candidates)
+	{
+		uint8_t *function = server + offset;
+		void **slot = *reinterpret_cast<void ***>(function + 5);		// the helper's global table pointer
+		if (IsBadReadPtr(slot, sizeof(void *)) || !*slot || IsBadReadPtr(*slot, sizeof(void *)))
+			continue;
+		void **vtable = *reinterpret_cast<void ***>(*slot);
+		if (IsBadReadPtr(vtable, 2 * sizeof(void *)))
+			continue;
+
+		// INetworkStringTable::GetTableName
+		const char *name = reinterpret_cast<const char *(__thiscall *)(void *)>(vtable[1])(*slot);
+		if (!name || IsBadStringPtrA(name, 64) || strcmp(name, "ParticleEffectNames") != 0)
+			continue;
+
+		PrecacheParticleSystem = reinterpret_cast<tPrecacheParticleSystem>(function);
+		const int index = PrecacheParticleSystem("robot_point_beam");
+		if (!logged)
+			std::ofstream("VR\\laser.log", std::ios::trunc) << "laser particle precached, index " << index << "\n";
+		logged = true;
+		return;
+	}
+
+	if (!logged)
+		std::ofstream("VR\\laser.log", std::ios::trunc) << "particle table not found among " << candidates.size() << " helpers\n";
+	logged = true;
 }
 
 void __fastcall Hooks::dClientThink(void* ecx, void* edx) {
@@ -238,14 +314,20 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 		float distance = sqrt(vec.x * vec.x + vec.y * vec.y + vec.z * vec.z);
 
 		// Rudimentary portalling detection
-		if (distance > 35) {
-			//m_VR->m_RotationOffset.x += m_VR->m_PortalRotationOffset.x;
+		if (distance > m_VR->m_PortallingDetectionDistanceThreshold) {
 			m_VR->m_RotationOffset.y += m_VR->m_PortalRotationOffset.y;
-			//m_VR->m_RotationOffset.z += m_VR->m_PortalRotationOffset.z;
+
+			// Optionally tilt with the exit portal; VR::ProcessInput turns the view upright again.
+			if (m_VR->m_ApplyPitchAndRollPortalRotationOffset) {
+				// shortest way round: 350 degrees of tilt is -10
+				m_VR->m_RotationOffset.x = std::remainder(m_VR->m_RotationOffset.x + m_VR->m_PortalRotationOffset.x, 360.0f);
+				m_VR->m_RotationOffset.z = std::remainder(m_VR->m_RotationOffset.z + m_VR->m_PortalRotationOffset.z, 360.0f);
+			}
 
 			m_VR->UpdateHMDAngles();
 
 			m_VR->m_ApplyPortalRotationOffset = false;
+			m_VR->m_RoomScaleLeftover = Vector(0, 0, 0);
 		}
 	}
 
@@ -373,29 +455,17 @@ bool __fastcall Hooks::dCreateMove(void *ecx, void *edx, float flInputSampleTime
 
 		}
 
-		if (m_VR->m_RoomscaleActive)
+		// Room-scale: walk the body toward the head when it is held back (see MovePlayerWithHead).
+		if (m_VR->m_RoomScalePushing && !m_VR->m_WalkStickActive && m_VR->IsRoomScaleDriving())
 		{
-			// How much have we moved since last CreateMove?
-			Vector setupOriginToHMD = (m_VR->m_HmdPosRelativeRaw - m_VR->m_HmdPosRelativeRawPrev) * m_VR->m_VRScale; //m_VR->m_HmdPosRelative - m_VR->m_HmdPosRelativePrev;
-			m_VR->m_HmdPosRelativeRawPrev = m_VR->m_HmdPosRelativeRaw;
-
-			setupOriginToHMD.z = 0;
-			float distance = VectorLength(setupOriginToHMD);
-			if (distance > 0)
+			const Vector toHead = m_VR->m_RoomScaleLeftover;
+			const float behind = sqrtf(toHead.x * toHead.x + toHead.y * toHead.y);
+			if (behind > 0.1f)
 			{
-				float forwardSpeed = DotProduct2D(setupOriginToHMD, m_VR->m_HmdForward);
-				float sideSpeed = DotProduct2D(setupOriginToHMD, m_VR->m_HmdRight);
-				cmd->forwardmove += distance * forwardSpeed;
-				cmd->sidemove += distance * sideSpeed;
-
-				// Let's update the position and the previous too
-				/*m_VR->m_HmdPosRelative -= setupOriginToHMD;
-				m_VR->m_HmdPosRelativePrev = m_VR->m_HmdPosRelative;*/
-
-				/*m_VR->m_Center += m_VR->m_HmdPosRelativeRaw - m_VR->m_HmdPosRelativeRawPrev;
-				m_VR->m_HmdPosRelativeRawPrev = m_VR->m_HmdPosRelativeRaw;*/
-
-				//m_VR->ResetPosition();
+				const float yaw = cmd->viewangles.y * 3.14159265f / 180.0f;
+				const float speed = std::clamp(behind * 10.0f, 100.0f, 175.0f);
+				cmd->forwardmove += (toHead.x * cosf(yaw) + toHead.y * sinf(yaw)) / behind * speed;
+				cmd->sidemove += (toHead.x * sinf(yaw) - toHead.y * cosf(yaw)) / behind * speed;
 			}
 		}
 	}
@@ -419,6 +489,20 @@ void __fastcall Hooks::dCalcViewModelView(void *ecx, void *edx, const Vector &ey
 	{
 		vecNewOrigin = m_VR->GetRecommendedViewmodelAbsPos(eyePosition);
 		vecNewAngles = m_VR->GetRecommendedViewmodelAbsAngle();
+
+		// Peeking with head and hand through a portal: the view is on the other side, so draw the gun there too.
+		VMatrix head, hand;
+		if (m_VR->PortalBetween(m_VR->GetViewOrigin(m_VR->m_SetupOrigin), head)
+			&& m_VR->PortalBetween(m_VR->GetRightControllerAbsPos(eyePosition), hand))
+		{
+			Vector forward, right, up;
+			QAngle::AngleVectors(vecNewAngles, &forward, &right, &up);
+			const Vector moved = hand * vecNewOrigin;
+			forward = hand * (vecNewOrigin + forward) - moved;
+			up = hand * (vecNewOrigin + up) - moved;
+			QAngle::VectorAngles(forward, up, vecNewAngles);
+			vecNewOrigin = moved;
+		}
 	}
 
 
@@ -431,6 +515,23 @@ float __fastcall Hooks::dProcessUsercmds(void *ecx, void *edx, edict_t *player, 
 
 	int index = EntityIndex(pPlayer);
 	m_Game->m_CurrentUsercmdID = index;
+
+	// Room-scale: move the local player after the head before the game runs this tick's movement.
+	if (pPlayer && index == m_Game->m_EngineClient->GetLocalPlayer()) {
+		// A new player entity means a new level: its string tables start empty. Repeated now and then as well.
+		static void *lastPlayer = nullptr;
+		static int ticks = 0;
+		if (pPlayer != lastPlayer || ++ticks >= 120) {
+			if (pPlayer != lastPlayer)
+				m_VR->m_RecreateBeam = true;	// a beam made before the precache stays invisible
+			lastPlayer = pPlayer;
+			ticks = 0;
+			PrecacheLaserParticle();
+		}
+
+		m_VR->MovePlayerWithHead((uint8_t*)pPlayer, (uint8_t*)m_Game->GetClientEntity(index),
+			(IHandleEntity*)player->m_pUnk);
+	}
 
 	return hkProcessUsercmds.fOriginal(ecx, player, buf, numcmds, totalcmds, dropped_packets, ignore, paused);
 }
@@ -669,6 +770,7 @@ bool __fastcall Hooks::dTraceFirePortal(void* ecx, void* edx, const Vector& vTra
 			if (m_VR->m_IsVREnabled && localIndex == index) {
 				vNewTraceStart = m_VR->GetRightControllerAbsPos();
 				vNewDirection = m_VR->m_RightControllerForward;
+				m_VR->ShotThroughPortal(vNewTraceStart, vNewDirection);
 			}
 			else if (vrPlayer.isUsingVR)
 			{
@@ -724,36 +826,11 @@ bool Hooks::ScreenTransform(const Vector& point, Vector* pScreen, int width, int
 }
 
 int __fastcall Hooks::dDrawSelf(void* ecx, void* edx, int x, int y, int w, int h, const void* clr, float flApparentZ) {
-	//std::cout << "dDrawSelf - X: " << x << ", Y: " << y << ", W: " << w << ", H: " << h << ", Z: " << flApparentZ << "\n";
+	// The HUD isn't shown in the headset; what these draws leave there is the game's crosshair, stuck in a corner.
+	if (m_VR->m_IsVREnabled && !m_Game->m_VguiSurface->IsCursorVisible())
+		return 0;
 
-	//int playerIndex = m_Game->m_EngineClient->GetLocalPlayer();
-
-	//auto viewport = m_Game->m_ClientMode->GetViewport();
-
-	int newX = x;
-	int	newY = y;
-
-	if (m_VR->m_IsVREnabled)
-	{
-		int windowWidth, windowHeight;
-		m_Game->m_MaterialSystem->GetRenderContext()->GetWindowSize(windowWidth, windowHeight);
-
-		Vector screen = { 0, 0, 0 };
-
-		//Vector vec = m_VR->m_AimPos - m_VR->GetRightControllerAbsPos();
-
-		//newZ = 1.0 / sqrt(vec.x * vec.x + vec.y * vec.y + vec.z * vec.z);
-
-		ScreenTransform(m_VR->m_AimPos, &screen, m_VR->m_RenderWidth, m_VR->m_RenderHeight);
-
-		int offsetX = x - (windowWidth * 0.5f);
-		int offsetY = y - (windowHeight * 0.5f);
-
-		newX = screen.x + offsetX;
-		newY = screen.y + offsetY;
-	}
-
-	return hkDrawSelf.fOriginal(ecx, newX, newY, w, h, clr, flApparentZ);
+	return hkDrawSelf.fOriginal(ecx, x, y, w, h, clr, flApparentZ);
 }
 
 void __cdecl Hooks::dVGui_GetHudBounds(int slot, int& x, int& y, int& w, int& h) {

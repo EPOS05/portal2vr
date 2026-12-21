@@ -83,13 +83,16 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             toggle("SnapTurning", "Snap turning", "Turn in fixed steps instead of smoothly. Easier on the stomach.", false),
             number("SnapTurnAngle", "Snap turn angle", "How many degrees one snap turn rotates you.", 45, 15, 90, 5, 0, "\xB0"),
             number("TurnSpeed", "Smooth turn speed", "How fast the view rotates when snap turning is off.", 0.15, 0.02, 1.0, 0.01, 2),
-            toggle("6DOF", "Room-scale tracking", "Follow your head position, not only where you look.", true),
+            toggle("6DOF", "Positional tracking", "Follow your head position, not only where you look.", true),
+            number("VignetteWalking", "Walking vignette", "Darkens the edges while you walk with the stick. 0 is off.", 0, 0, 1, 0.1, 1),
+            number("VignetteAfterPortal", "Portal vignette", "Darkens the edges while a tilted view turns upright.", 1, 0, 1, 0.1, 1),
         } },
         { "CONTROLS", {
             toggle("LeftHanded", "Left-handed", "Portal gun in the left hand.", false),
             choice("AimMode", "Aim indicator", "What shows where the portal gun is pointing.", 2,
-                   { { 0, "None" }, { 1, "Crosshair" }, { 2, "Laser" } }),
+                   { { 0, "None" }, { 1, "Dot" }, { 2, "Laser" } }),
             button("recenter", "Recenter", "Reset where you stand in the game world.", "RECENTER"),
+            toggle("RoomScale", "Room-scale walking", "Walking in your room moves you in the game.", true),
         } },
         { "WEAPON", {
             number("ViewmodelPosCustomOffsetX", "Gun position X", "Nudge the portal gun in your hand.", 0, -10, 10, 0.1, 1),
@@ -105,6 +108,8 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             choice("AntiAliasing", "Anti-aliasing", "Smoother edges, slower. Applies the next time the game starts.", 0,
                    { { 0, "Off" }, { 2, "2x" }, { 4, "4x" }, { 8, "8x" } }),
             toggle("RenderWindow", "Desktop mirror", "Renders the game a third time for the monitor. Costs performance.", false),
+            toggle("ApplyPitchAndRollPortalRotationOffset", "Tilt through portals",
+                   "The view tilts with the exit portal, then levels out. Can cause nausea.", false),
         } },
     };
     for (const Page& pg : pages_)

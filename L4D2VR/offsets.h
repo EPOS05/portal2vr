@@ -1,6 +1,7 @@
 #pragma once
 #include "sigscanner.h"
 #include "game.h"
+#include <fstream>
 
 
 struct Offset
@@ -22,6 +23,13 @@ struct Offset
         if (newOffset > 0)
         {
             this->offset = newOffset;
+
+            // The game differs from the build the offsets were taken from. A signature with several matches
+            // may then have found the wrong function, so note it.
+            std::ofstream log("VR\\offsets.log", std::ios::app);
+            log << moduleName << " moved to 0x" << std::hex << newOffset << std::dec << ", "
+                << SigScanner::FindAll(moduleName, signature, 10).size() << " match(es) (10 = ten or more): "
+                << signature << "\n";
         }
             
         if (newOffset == -1)
@@ -88,8 +96,6 @@ public:
     Offset CreatePingPointer = { "client.dll", 0x280660, "55 8B EC 83 EC 14 53 56 8B F1 8B 8E ? ? ? ? 57 85 C9 74 30" };
     //Offset ClientThink = { "client.dll", 0x27EA30, "53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC ? ? ? ?" };
     Offset GetPortalPlayer = { "client.dll", 0x8DCA0, "55 8B EC 8B 45 08 83 F8 FF 75 10 8B 0D ? ? ? ? 8B 01 8B 90 ? ? ? ? FF D2" };
-    Offset PrecacheParticleSystem = { "server.dll", 0x16DF40, "55 8B EC 8B 0D ? ? ? ? 8B 55 08 8B 01 8B 40 20 6A 00 6A FF" };
-    Offset Precache = { "server.dll", 0x35A2C0, "E8 ? ? ? ? 68 ? ? ? ? E8 ? ? ? ?" };
     //Offset GetActivePortalWeapon = { "client.dll", 0x2A8910, "8B 89 ? ? ? ? 83 F9 FF 74 1F 8B 15 ? ? ? ?" };
 
     Offset SetControlPoint = { "client.dll", 0x17BD30, "55 8B EC 53 56 8B 75 0C 57 8B F9 BB ? ? ? ? 84 9F ? ? ? ?" };
