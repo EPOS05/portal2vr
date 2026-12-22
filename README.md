@@ -28,7 +28,6 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 ## Things that need fixing
 * Use the game's own haptic feedback
 * In-game UI and pause menu are still flat (not a VR-native UI)
-* The gun may trail slightly behind quick turns
 * CPU is underutilized
 
 ## How to use
@@ -61,7 +60,7 @@ Walk around your room to move in the game. At a portal:
 
 * **Peek:** move your head a little way into the portal to look around on the other side.
 * **Shoot through:** reach the portal gun through and fire. Your head can stay behind, and you see the gun come out of
-  the other portal.
+  the other portal, with its laser and lights.
 * **Walk through:** keep stepping forward and your body follows. Stepping over a floor portal drops you in.
 
 Peeking into a floor portal means getting your head below the game's floor, which your real floor mostly prevents, and a
@@ -78,7 +77,7 @@ These options are in `VR/config.txt`:
 | `AimMode` | `0` = none, `1` = dot where the shot lands, `2` = laser |
 | `CrosshairSize` | Size of the aim dot. A `VR/crosshair.png` with a transparent background replaces the dot |
 | `GunEffectFix` | Keeps the laser and gun effects attached to the gun |
-| `SteadyGun` | Removes gun bob (experimental, off by default) |
+| `SteadyGun` | Keeps the gun still in your hand: no bob while walking, no trailing behind turns (on by default) |
 | `ApplyPitchAndRollPortalRotationOffset` | After going through, tilt the view with the exit portal and then level out |
 | `ViewmodelPosCustomOffsetX`, `Y`, `Z` | Nudge the portal gun's position. `0.0` is the built-in position |
 

@@ -112,7 +112,7 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             toggle("RenderWindow", "Desktop mirror", "Renders the game a third time for the monitor. Costs performance.", false),
             toggle("ApplyPitchAndRollPortalRotationOffset", "Tilt through portals",
                    "The view tilts with the exit portal, then levels out. Can cause nausea.", false),
-            toggle("SteadyGun", "Steady gun", "No gun bob while walking. Experimental.", false),
+            toggle("SteadyGun", "Steady gun", "No gun bob or trailing.", true),
         } },
     };
     for (const Page& pg : pages_)

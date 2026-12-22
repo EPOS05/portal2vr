@@ -140,7 +140,7 @@ public:
 	void HideWallFade();
 
 	bool m_RecreateBeam = false;
-	bool m_SteadyGun = false;				// config "SteadyGun": no gun bob
+	bool m_SteadyGun = true;				// config "SteadyGun": no gun bob
 	bool m_GunEffectFix = true;			// config "GunEffectFix": effects stay on the gun
 	float m_CrosshairSize = 1.0f;
 	bool m_AimDotIsImage = false;

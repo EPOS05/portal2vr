@@ -1088,7 +1088,7 @@ void VR::UpdateTracking()
     QAngle::VectorAngles(m_RightControllerForward, m_RightControllerUp, m_RightControllerAngAbs);
     m_RightControllerAngAbs.Normalize();
 
-    PositionAngle viewmodelOffset = PositionAngle{ {16.5, 7, -7}, {0,0,0} };   // Portal 2 gun in the hand, measured in the headset
+    PositionAngle viewmodelOffset = PositionAngle{ {8, 0, 1}, {0,0,0} };   // Portal 2 gun in the hand, measured in the headset
 
     // Apply both hardcoded and custom (from config) viewmodel offsets here:
     m_ViewmodelPosOffset = viewmodelOffset.position + m_ViewmodelPosCustomOffset;
@@ -1689,6 +1689,7 @@ void VR::UpdateAim(void *localPlayer)
     auto activeWeaponAddr = (*(int(__thiscall**)(void*))(*(uintptr_t*)portalPlayer + 968))(portalPlayer);
 
     UpdateAimDot(activeWeaponAddr != 0);
+    Hooks::UpdateHandGunEffects(localPlayer, (void*)activeWeaponAddr);
 
     if (m_RecreateBeam) {
         m_RecreateBeam = false;
@@ -2000,7 +2001,7 @@ void VR::ParseConfigFile()
     parseOptional("CameraUprightRecoverySpeed", m_CameraUprightRecoverySpeed, 0.2f);
     parseOptional("VignetteWalking", m_VignetteWalking, 0.0f);
     parseOptional("VignetteAfterPortal", m_VignetteAfterPortal, 1.0f);
-    parseOptional("SteadyGun", m_SteadyGun, false);
+    parseOptional("SteadyGun", m_SteadyGun, true);
     parseOptional("GunEffectFix", m_GunEffectFix, true);
     parseOptional("CrosshairSize", m_CrosshairSize, 1.0f);
 }

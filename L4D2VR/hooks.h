@@ -251,6 +251,34 @@ public:
 	static inline Hook<tIsRenderingPortal> hkIsRenderingPortal;
 	static inline uint8_t **m_PortalRender = nullptr;	// the game's portal renderer
 	static inline bool m_DrawingOwnGun = false;
+
+	// A second set of gun lights that stays on the gun in your hand while the game's own set shows through a portal.
+	typedef void *(__thiscall *tCreateParticle)(void *, const char *, int, const char *);
+	typedef void(__thiscall *tAddControlPoint)(void *, void *, int, void *, int, const char *, Vector, void *);
+	typedef void(__thiscall *tSetControlPointEntity)(void *, int, void *);
+	typedef void(__thiscall *tUpdateControlPoint)(void *, void *, int, bool);
+	typedef bool(__thiscall *tGetAttachment)(void *, int, matrix3x4_t &);
+	typedef void *(__thiscall *tGetViewModel)(void *, int);
+	typedef void *(__cdecl *tGetHeldObject)(void *);
+	struct HandEffect
+	{
+		void *mirrored;		// the game's effect this one copies
+		void *copy;
+	};
+	static inline tCreateParticle CreateParticle = nullptr;
+	static inline tAddControlPoint AddControlPoint = nullptr;
+	static inline tSetControlPointEntity SetControlPointEntity = nullptr;
+	static inline tGetViewModel GetViewModel = nullptr;
+	static inline tGetHeldObject GetHeldObject = nullptr;
+	static inline Hook<tUpdateControlPoint> hkUpdateControlPoint;
+	static inline Hook<tGetAttachment> hkGetAttachment;
+	static inline HandEffect m_HandEffects[2] = {};	// top light, holding beams
+	static inline void *m_HandViewModel = nullptr;
+	static inline bool m_UpdatingHandEffect = false;
+	static void initHandGunEffects();
+	static void UpdateHandGunEffects(void *player, void *weapon);
+	static void __fastcall dUpdateControlPoint(void *ecx, void *edx, void *entry, int point, bool initial);
+	static bool __fastcall dGetAttachment(void *ecx, void *edx, int attachment, matrix3x4_t &matrix);
 	static void __fastcall dViewModelAttachment(void *ecx, void *edx, int attachment, matrix3x4_t &matrix);
 	static bool __fastcall dSkipOwnBody(void *ecx, void *edx);
 	static int __fastcall dDrawWorldGun(void *ecx, void *edx, int flags, const void *instance);

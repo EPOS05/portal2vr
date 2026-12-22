@@ -215,6 +215,17 @@ static void *FindDrawModelExecute(IModelRender *modelRender)
 	return nullptr;
 }
 
+// The game also lets the gun trail behind where it points (C_BaseViewModel::CalcViewModelLag).
+typedef void(__thiscall *tCalcViewModelLag)(void *, Vector &, QAngle &, QAngle &);
+static Hook<tCalcViewModelLag> hkCalcViewModelLag;
+
+static void __fastcall dCalcViewModelLag(void *viewModel, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles)
+{
+	const VR *vr = g_Game->m_VR;
+	if (!vr->m_IsVREnabled || !vr->m_SteadyGun)
+		hkCalcViewModelLag.fOriginal(viewModel, origin, angles, originalAngles);
+}
+
 // Signatures from portal_reloaded_vr (bob) and the portal2vr dxvk 2.7.1 fork (attachments). A function that isn't
 // found in this game version is left as it was.
 void Hooks::initViewModelHooks()
@@ -232,6 +243,11 @@ void Hooks::initViewModelHooks()
 	install(hkFormatViewModelAttachment,
 		"55 8B EC 8B 45 08 83 EC 28 53 56 57 33 FF 85 C0",
 		&dFormatViewModelAttachment);
+
+	void *lag = SigScanner::FindUnique("client.dll",
+		"53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 83 EC 1C 56 6A 00 6A 00 8D 45 F4 8B F1 8B 4B 0C 50 51 E8 ? ? ? ? 8B 15 ? ? ? ? F3 0F 10 42 10 83 C4 10 0F 2E 05 ? ? ? ? 9F F6 C4 44 0F 8B ? ? ? ? F3 0F 10 6D F8 F3 0F 10 75 FC F3 0F 5C AE BC 0D 00 00");
+	if (lag && !hkCalcViewModelLag.createHook(lag, reinterpret_cast<LPVOID>(&dCalcViewModelLag)))
+		hkCalcViewModelLag.enableHook();
 
 	// Your own body while peeking through a portal: drawn where you stand, not at your eyes.
 	void *skip = SigScanner::FindUnique("client.dll",
@@ -255,6 +271,8 @@ void Hooks::initViewModelHooks()
 	install(hkViewModelAttachment,
 		"55 8B EC 8B 01 8B 90 94 03 00 00 83 EC 0C 56 FF D2 8B F0 85 F6 74 14 8B 06 8B 90 54 02 00 00 8B CE FF D2 84 C0 74 04 8B C6 EB 02 33 C0 8B 75 0C F3 0F 10 46 0C",
 		&dViewModelAttachment);
+	if (hkViewModelAttachment.isEnabled)
+		initHandGunEffects();
 
 	// Keeps the copies of your body that must not show from being drawn.
 	void *draw = FindDrawModelExecute(m_Game->m_ModelRender);
@@ -729,6 +747,170 @@ void __fastcall Hooks::dViewModelAttachment(void *ecx, void *edx, int attachment
 		ConcatTransforms(m_VR->m_EffectsPortal.As3x4(), matrix, moved);
 		matrix = moved;
 	}
+}
+
+// C_WeaponPortalgun's colour for a portal, as the game gives it to the gun's top light.
+typedef Vector *(__thiscall *tGetGunColor)(void *, Vector *, int);
+static tGetGunColor GetGunColor = nullptr;
+
+// All or nothing: if any of these isn't found in this game version, the lights only show on the far copy of the gun.
+void Hooks::initHandGunEffects()
+{
+	const auto find = [](const char *signature) { return SigScanner::FindUnique("client.dll", signature); };
+	void *create = find("55 8B EC 8B 55 10 83 EC 0C 53 56 8B F1 8B 4D 08 8B 46 04 57 51 52 50 8B CE E8 ? ? ? ? 8B F8 83 FF FF 74 38");
+	void *addPoint = find("55 8B EC 53 56 8B F1 8B 4D 08 57 85 C9 74 7E 8B 7D 18 83 CB FF 85 FF 74 16");
+	void *pointEntity = find("55 8B EC 53 8B 5D 0C 56 8B F1 F6 86 B1 03 00 00 01 57 0F 84 A2 00 00 00");
+	void *updatePoint = find("55 8B EC 8B 45 0C 81 EC B0 00 00 00 56 8B F0 6B F6 4C 57 8B 7D 08 8B 4F 14");
+	void *getAttachment = find("55 8B EC 56 8B 75 08 57 8B F9 83 FE 01 7C 70 3B B7 70 0D 00 00 7F 68");
+	void *getViewModel = find("55 8B EC 51 8B 45 08 53 57 8B F9 8B 8C 87 94 16 00 00 83 F9 FF 75 04");
+	void *getHeld = find("55 8B EC 8B 4D 08 33 C0 85 C9 74 36 8B 81 F8 21 00 00 85 C0 75 2C 8B 89 D4 20 00 00");
+	void *getColor = find("55 8B EC 51 8B 81 9C 0E 00 00 83 F8 01 75 1D");
+	if (!create || !addPoint || !pointEntity || !updatePoint || !getAttachment || !getViewModel || !getHeld || !getColor)
+		return;
+
+	if (hkUpdateControlPoint.createHook(updatePoint, reinterpret_cast<LPVOID>(&dUpdateControlPoint))
+		|| hkGetAttachment.createHook(getAttachment, reinterpret_cast<LPVOID>(&dGetAttachment)))
+		return;
+	hkUpdateControlPoint.enableHook();
+	hkGetAttachment.enableHook();
+
+	CreateParticle = reinterpret_cast<tCreateParticle>(create);
+	AddControlPoint = reinterpret_cast<tAddControlPoint>(addPoint);
+	SetControlPointEntity = reinterpret_cast<tSetControlPointEntity>(pointEntity);
+	GetViewModel = reinterpret_cast<tGetViewModel>(getViewModel);
+	GetHeldObject = reinterpret_cast<tGetHeldObject>(getHeld);
+	GetGunColor = reinterpret_cast<tGetGunColor>(getColor);
+}
+
+// Is this effect still in the entity's list? The game deletes effects on its own, for example on a level change.
+static bool HasEffect(const uint8_t *particles, const void *effect)
+{
+	const uint8_t *entries = *reinterpret_cast<const uint8_t *const *>(particles + 0x8);
+	const int count = *reinterpret_cast<const int *>(particles + 0x14);
+	for (int i = 0; effect && entries && i < count; ++i)
+	{
+		if (*reinterpret_cast<void *const *>(entries + i * 0x18 + 0x14) == effect)
+			return true;
+	}
+	return false;
+}
+
+// The same effects the game puts on the view model (C_WeaponPortalgun), with the same control points.
+void Hooks::UpdateHandGunEffects(void *player, void *weapon)
+{
+	if (!CreateParticle)
+		return;
+
+	uint8_t *viewModel = static_cast<uint8_t *>(GetViewModel(player, 0));
+	if (viewModel != m_HandViewModel)
+	{
+		// The old view model took its effects with it.
+		m_HandEffects[0] = HandEffect();
+		m_HandEffects[1] = HandEffect();
+		m_HandViewModel = viewModel;
+	}
+	if (!viewModel)
+		return;
+	uint8_t *particles = viewModel + 0x46C;
+
+	// Where the weapon keeps its first-person top light and holding beams.
+	static const int kOffsets[2] = { 0xEE8, 0xF00 };
+	for (int i = 0; i < 2; ++i)
+	{
+		HandEffect &effect = m_HandEffects[i];
+		void *original = weapon ? *reinterpret_cast<void **>(static_cast<uint8_t *>(weapon) + kOffsets[i]) : nullptr;
+		if (!HasEffect(particles, original))		// also rules out any weapon but the portal gun
+			original = nullptr;
+		// The top light takes a moment to light up, so its copy is kept running all the time, out of sight until
+		// it is needed (dGetAttachment). The beams flicker anyway and are only made when needed.
+		const void *wanted = i == 0 || m_VR->m_EffectsThroughPortal ? original : nullptr;
+
+		if (effect.copy && !HasEffect(particles, effect.copy))
+			effect = HandEffect();
+		if (effect.copy && effect.mirrored != wanted)
+		{
+			static_cast<CNewParticleEffect *>(effect.copy)->StopEmission(false, true, false);
+			effect = HandEffect();
+		}
+		if (!wanted)
+			continue;
+		if (effect.copy)
+		{
+			// The top light's colour is control point 1. It follows the portal you fired last.
+			if (i == 0)
+			{
+				Vector color;
+				GetGunColor(weapon, &color, *reinterpret_cast<const int *>(static_cast<uint8_t *>(weapon) + 0xE9C));
+				static_cast<CNewParticleEffect *>(effect.copy)->SetControlPoint(1, color);
+			}
+			continue;
+		}
+
+		const Vector none(0, 0, 0);
+		m_UpdatingHandEffect = true;
+		void *copy = CreateParticle(particles, i == 0 ? "portalgun_top_light_firstperson" : "portalgun_beam_holding_FP",
+			5, i == 0 ? "Body_light" : "muzzle");
+		if (copy && i == 0)
+		{
+			AddControlPoint(particles, copy, 2, player, 2, nullptr, none, nullptr);
+			SetControlPointEntity(copy, 2, player);
+			AddControlPoint(particles, copy, 3, viewModel, 5, "Beam_point1", none, nullptr);
+			AddControlPoint(particles, copy, 4, viewModel, 5, "Beam_point5", none, nullptr);
+		}
+		else if (copy)
+		{
+			AddControlPoint(particles, copy, 1, viewModel, 5, "Arm1_attach3", none, nullptr);
+			AddControlPoint(particles, copy, 2, viewModel, 5, "Arm2_attach3", none, nullptr);
+			AddControlPoint(particles, copy, 3, viewModel, 5, "Arm3_attach3", none, nullptr);
+			AddControlPoint(particles, copy, 4, player, 2, nullptr, none, nullptr);
+			SetControlPointEntity(copy, 4, player);
+			AddControlPoint(particles, copy, 5, GetHeldObject(player), 1, nullptr, none, nullptr);
+		}
+		m_UpdatingHandEffect = false;
+		effect.mirrored = original;
+		effect.copy = copy;
+	}
+
+}
+
+void __fastcall Hooks::dUpdateControlPoint(void *ecx, void *edx, void *entry, int point, bool initial)
+{
+	const void *effect = *reinterpret_cast<void **>(static_cast<uint8_t *>(entry) + 0x14);
+	const bool before = m_UpdatingHandEffect;
+	if (effect && (effect == m_HandEffects[0].copy || effect == m_HandEffects[1].copy))
+		m_UpdatingHandEffect = true;
+	hkUpdateControlPoint.fOriginal(ecx, entry, point, initial);
+	m_UpdatingHandEffect = before;
+}
+
+// The view model's attachments were moved to the other portal (above); for the lights in your hand, move them back.
+bool __fastcall Hooks::dGetAttachment(void *ecx, void *edx, int attachment, matrix3x4_t &matrix)
+{
+	const bool result = hkGetAttachment.fOriginal(ecx, attachment, matrix);
+
+	// ecx is the entity's renderable, 4 bytes into the entity.
+	if (result && m_UpdatingHandEffect && static_cast<uint8_t *>(ecx) - 4 == m_HandViewModel)
+	{
+		// Not needed right now: keep it far below the level, or it would double the game's own light.
+		if (!m_VR->m_EffectsThroughPortal)
+		{
+			matrix[2][3] -= 100000.0f;
+			return result;
+		}
+
+		const matrix3x4_t &portal = m_VR->m_EffectsPortal.As3x4();
+		matrix3x4_t back;		// the inverse of a rotation and a shift
+		for (int row = 0; row < 3; ++row)
+		{
+			for (int column = 0; column < 3; ++column)
+				back[row][column] = portal[column][row];
+			back[row][3] = -(portal[0][row] * portal[0][3] + portal[1][row] * portal[1][3] + portal[2][row] * portal[2][3]);
+		}
+		matrix3x4_t unmoved;
+		ConcatTransforms(back, matrix, unmoved);
+		matrix = unmoved;
+	}
+	return result;
 }
 
 // 0 while drawing what you see directly, 1 or more while drawing a view seen through a portal. -1 if unknown.
