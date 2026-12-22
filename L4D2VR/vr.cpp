@@ -7,7 +7,6 @@
 #include "trace.h"
 #include <iostream>
 #include <fstream>
-#include <sstream>
 #include <unordered_map>
 #include <string>
 #include <filesystem>
@@ -918,7 +917,7 @@ Vector VR::GetRightControllerAbsPos(Vector eyePosition)
         offset = m_SetupOrigin;
     }
 
-    Vector position = offset + m_RightControllerPosRel + GetHeadOffset();
+    Vector position = offset + m_RightControllerPosRel + GetHeadOffset() + m_GunPush;
 
     return position;
 }
@@ -978,6 +977,7 @@ void VR::UpdateTracking()
         HideVignette();
         HideWallFade();
         m_RoomScaleLeftover = Vector(0, 0, 0);
+        m_GunPush = Vector(0, 0, 0);
         return;
     }
 
@@ -1110,7 +1110,187 @@ void VR::UpdateTracking()
     m_ViewmodelRight = VectorRotate(m_ViewmodelRight, m_ViewmodelForward, m_ViewmodelAngOffset.z);
     m_ViewmodelUp = VectorRotate(m_ViewmodelUp, m_ViewmodelForward, m_ViewmodelAngOffset.z);
 
+    UpdateGunCollision(localPlayer);
     UpdateAim(localPlayer);
+}
+
+namespace
+{
+    // For the server's trace: skip only the player. The other filter asks entities what they are through the
+    // client's method layout, which the server's entities don't share.
+    class CTraceFilterSkipOne : public CTraceFilter
+    {
+    public:
+        CTraceFilterSkipOne(IHandleEntity *passEntity) : CTraceFilter(passEntity, 0) {}
+        bool ShouldHitEntity(IHandleEntity *entity, int contentsMask) override { return entity != m_pPassEnt; }
+    };
+
+    // The same, but blind to the level's own brushes.
+    class CTraceFilterEntitiesSkipOne : public CTraceFilterSkipOne
+    {
+    public:
+        using CTraceFilterSkipOne::CTraceFilterSkipOne;
+        TraceType GetTraceType() const override { return TraceType::TRACE_ENTITIES_ONLY; }
+    };
+}
+
+// ---------------------------------------------------------------- Gun against walls
+// The controller can go where the gun can't. When it does, everything that starts at the controller (the gun, its
+// laser and your shots) is held out in front of the wall, and slides along it as you move.
+namespace
+{
+    // What the gun goes through: you, the thing you carry and your co-op partner. They are recognised by address,
+    // because asking an entity what it is (IsNPC, IsPlayer) can't be trusted here: it may have let doors through.
+    class CTraceFilterGun : public CTraceFilter
+    {
+    public:
+        CTraceFilterGun(void *player, void *partner, void *held)
+            : CTraceFilter((IHandleEntity*)player, 0), m_pPartner(partner), m_pHeld(held) {}
+        bool Ignores(void *entity) const
+        {
+            return entity && (entity == m_pPassEnt || entity == m_pPartner || entity == m_pHeld);
+        }
+        bool ShouldHitEntity(IHandleEntity *entity, int contentsMask) override { return !Ignores(entity); }
+    private:
+        void *m_pPartner, *m_pHeld;
+    };
+
+    constexpr unsigned int kGunSolidMask = 0x200400B;   // MASK_SOLID
+    constexpr float kHandRadius = 1.5f;
+
+    // The outline of the gun: the outermost vertices of v_portalgun in its idle pose, in the model's own space
+    // (forward, left, up). The last one is down the middle, for thin things that slip between the claws.
+    const Vector kGunPoints[] = {
+        {4.3f, 3.6f, -0.2f},  {2.8f, 2.8f, 0.8f},   {2.7f, 1.5f, 3.0f},   {2.7f, -1.8f, 0.7f},  {2.2f, -0.7f, 2.2f},
+        {4.1f, -2.6f, -0.4f}, {28.1f, 6.4f, -1.9f}, {9.3f, 2.8f, 4.7f},   {27.8f, -6.4f, -2.3f}, {25.7f, -3.5f, 7.7f},
+        {25.9f, -5.7f, 7.5f}, {29.8f, 5.2f, -0.9f}, {29.4f, -5.5f, -1.6f}, {28.8f, -3.6f, 7.3f}, {6.8f, -0.4f, 5.3f},
+        {25.7f, -1.1f, 7.5f}, {5.4f, -2.4f, 3.2f},  {29.8f, -3.1f, 6.1f}, {8.4f, 4.4f, 1.7f},   {6.4f, 1.7f, 5.0f},
+        {5.5f, 3.1f, 3.4f},   {24.0f, 0.0f, 2.0f},
+    };
+}
+
+// What blocks the gun. Like TraceBody, this also asks the server, where parts of doors are the only solid ones.
+// A server hit where the client has your carried cube or co-op partner in the way is dropped.
+void VR::TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &trace)
+{
+    // Co-op has two players, in the first entity slots.
+    void *partner = nullptr;
+    for (int i = 1; i <= 2; ++i)
+    {
+        void *other = m_Game->GetClientEntity(i);
+        if (other && other != localPlayer)
+            partner = other;
+    }
+    CTraceFilterGun filter(localPlayer, partner, held);
+    Ray_t copy = ray;
+    m_Game->m_EngineTrace->TraceRay(copy, kGunSolidMask, &filter, &trace);
+
+    if (!m_Game->m_EngineTraceServer || !m_ServerPlayer || GetTickCount() - m_ServerPlayerTick > 500)
+        return;
+    CTraceFilterSkipOne serverFilter((IHandleEntity*)m_ServerPlayer);
+    CGameTrace server;
+    m_Game->m_EngineTraceServer->TraceRay(copy, kGunSolidMask, &serverFilter, &server);
+
+    // A door may only block players (player clip), like the check for your head counts. Ask that of objects only,
+    // so the level's invisible player walls don't stop the gun.
+    CTraceFilterEntitiesSkipOne objectFilter((IHandleEntity*)m_ServerPlayer);
+    CGameTrace object;
+    m_Game->m_EngineTraceServer->TraceRay(copy, kGunSolidMask | 0x10000, &objectFilter, &object);
+    if (!object.startsolid && (server.startsolid || object.fraction < server.fraction))
+        server = object;
+
+    if (server.startsolid || server.fraction >= trace.fraction)
+        return;
+
+    CTraceFilterSkipOne anything((IHandleEntity*)localPlayer);
+    CGameTrace client;
+    m_Game->m_EngineTrace->TraceRay(copy, kGunSolidMask, &anything, &client);
+    const Vector apart = client.endpos - server.endpos;
+    if (filter.Ignores(client.m_pEnt) && DotProduct(apart, apart) < 16.0f * 16.0f)
+        return;
+    trace = server;
+}
+
+void VR::UpdateGunCollision(void *localPlayer)
+{
+    m_GunPush = Vector(0, 0, 0);    // so the positions below are the controller's own
+    if (!m_GunCollision || !m_6DOF)
+        return;
+    // In a moving elevator the walls and your view are slightly out of step, which made the gun jitter.
+    if (GetTickCount() - m_VerticalMoveTick < 250)
+        return;
+    // C_BasePlayer::GetActiveWeapon. Empty hands go where they like.
+    if (!(*(int(__thiscall**)(void*))(*(uintptr_t*)localPlayer + 968))(localPlayer))
+        return;
+
+    const Vector hand = GetRightControllerAbsPos();
+
+    // Where each point of the gun is, seen from the hand. Same placement as GetRecommendedViewmodelAbsPos.
+    constexpr int count = sizeof(kGunPoints) / sizeof(kGunPoints[0]);
+    Vector points[count];
+    VMatrix unused;
+    if (PortalBetween(hand, unused))
+        return;
+    for (int i = 0; i < count; ++i)
+    {
+        points[i] = m_ViewmodelForward * (kGunPoints[i].x - m_ViewmodelPosOffset.x)
+            + m_ViewmodelRight * (-kGunPoints[i].y - m_ViewmodelPosOffset.y)
+            + m_ViewmodelUp * (kGunPoints[i].z - m_ViewmodelPosOffset.z);
+        // A gun reaching into a portal goes through the wall the portal is on.
+        if (PortalBetween(hand + points[i], unused))
+            return;
+    }
+
+    void *held = Hooks::GetHeldObject ? Hooks::GetHeldObject(localPlayer) : nullptr;
+    Vector push(0, 0, 0);
+    CGameTrace trace;
+
+    // Is the hand itself behind a wall, seen from your head?
+    const Vector head = GetViewOrigin(m_SetupOrigin);
+    if (!PortalBetween(head, unused))
+    {
+        const Vector mins(-kHandRadius, -kHandRadius, -kHandRadius), maxs(kHandRadius, kHandRadius, kHandRadius);
+        Ray_t ray;
+        // Your head can lean into a door or past it, and a check starting there finds nothing. So first go from your
+        // body, which the game keeps out of solid things, toward your head, and start where that stops.
+        const Vector body = m_SetupOrigin + Vector(0, 0, m_HmdPosRelative.z);
+        Vector from = head;
+        ray.Init(body, head, mins, maxs);
+        TraceGun(ray, localPlayer, held, trace);
+        if (!trace.startsolid && trace.fraction < 1.0f)
+            from = trace.endpos;
+        ray.Init(from, hand, mins, maxs);
+        TraceGun(ray, localPlayer, held, trace);
+        if (!trace.startsolid && trace.fraction < 1.0f)
+            push = trace.endpos - hand;
+    }
+
+    // Does part of the gun stick into one? Back the gun out along the wall's normal. Again for corners.
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        bool moved = false;
+        for (const Vector &point : points)
+        {
+            const Vector from = hand + push;
+            const Vector end = from + point;
+            Ray_t ray;
+            ray.Init(from, end);
+            TraceGun(ray, localPlayer, held, trace);
+            if (trace.startsolid || trace.fraction >= 1.0f)
+                continue;
+
+            const Vector normal = trace.plane.normal;
+            const float depth = DotProduct(trace.endpos - end, normal);
+            if (depth <= 0.05f)
+                continue;
+            push = push + normal * depth;
+            moved = true;
+        }
+        if (!moved)
+            break;
+    }
+
+    m_GunPush = push;
 }
 
 Vector VR::GetViewAngle()
@@ -1426,18 +1606,6 @@ Vector VR::GetHeadOffset() const
     return m_HmdPosRelative;
 }
 
-namespace
-{
-    // For the server's trace: skip only the player. The other filter asks entities what they are through the
-    // client's method layout, which the server's entities don't share.
-    class CTraceFilterSkipOne : public CTraceFilter
-    {
-    public:
-        CTraceFilterSkipOne(IHandleEntity *passEntity) : CTraceFilter(passEntity, 0) {}
-        bool ShouldHitEntity(IHandleEntity *entity, int contentsMask) override { return entity != m_pPassEnt; }
-    };
-}
-
 // What blocks your body. Some things, such as parts of doors, are only solid on the server: walking into those
 // with the client's trace alone ends with the game pushing you back out.
 void VR::TraceBody(const Ray_t &ray, unsigned int mask, IHandleEntity *passEntity, CGameTrace &trace)
@@ -1528,6 +1696,21 @@ Vector VR::SlideMove(IHandleEntity *passEntity, const Vector &start, const Vecto
 // Called once per server tick, before the game runs the player's commands.
 void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandleEntity *passEntity)
 {
+    // The gun's collision asks the server too, with or without room-scale.
+    m_ServerPlayer = serverPlayer;
+    m_ServerPlayerTick = GetTickCount();
+
+    // Going up or down (an elevator), for the gun's collision.
+    if (serverPlayer)
+    {
+        static float lastZ = 0.0f;
+        const float z = reinterpret_cast<Vector *>(serverPlayer + kServerAbsOrigin)->z;
+        const float change = fabsf(z - lastZ);
+        if (change > 0.25f && change < 100.0f)
+            m_VerticalMoveTick = m_ServerPlayerTick;
+        lastZ = z;
+    }
+
     if (!m_IsVREnabled || !m_RoomScale || !m_6DOF || !serverPlayer || !clientPlayer)
     {
         m_RoomScaleDriving = false;
@@ -1629,7 +1812,11 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
         {
             const float length = sqrtf(wanted.x * wanted.x + wanted.y * wanted.y);
             m_RoomScaleLeftover = length > 40.0f ? wanted * (40.0f / length) : wanted;
-            m_RoomScalePushing = true;
+            // Only once your head is clearly ahead. Starting at every small movement made you glide around
+            // on the tile. (It stops again when caught up, see above.)
+            constexpr float kPortalPushStart = 12.0f;
+            if (length > kPortalPushStart)
+                m_RoomScalePushing = true;
             return;
         }
     }
@@ -2032,6 +2219,7 @@ void VR::ParseConfigFile()
     parseOptional("VignetteAfterPortal", m_VignetteAfterPortal, 1.0f);
     parseOptional("SteadyGun", m_SteadyGun, true);
     parseOptional("GunEffectFix", m_GunEffectFix, true);
+    parseOptional("GunCollision", m_GunCollision, true);
     parseOptional("CrosshairSize", m_CrosshairSize, 1.0f);
 }
 

@@ -26,7 +26,7 @@ constexpr float kTitleH = 92.f;                    // the white title tab on top
 constexpr float kTitleW = 400.f;
 constexpr float kPanelTop = 92.f, kPanelBottom = 676.f;
 constexpr float kTabsY = 106.f, kTabH = 52.f;
-constexpr float kRowsTop = 176.f, kRowH = 64.f, kRowStride = 68.f;
+constexpr float kRowsTop = 176.f, kRowH = 60.f, kRowStride = 64.f;
 constexpr float kHintY = 640.f;
 constexpr float kButtonsY = 700.f;
 constexpr float kHintH = 40.f;
@@ -103,6 +103,7 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             number("ViewmodelAngCustomOffsetX", "Gun angle X", "Rotate the portal gun, in degrees.", 0, -180, 180, 1, 0, "\xB0"),
             number("ViewmodelAngCustomOffsetY", "Gun angle Y", "Rotate the portal gun, in degrees.", 0, -180, 180, 1, 0, "\xB0"),
             number("ViewmodelAngCustomOffsetZ", "Gun angle Z", "Rotate the portal gun, in degrees.", 0, -180, 180, 1, 0, "\xB0"),
+            toggle("GunCollision", "Gun collision", "Walls stop the gun in your hand.", true),
         } },
         { "VISUALS", {
             number("VRScale", "World scale", "Bigger number = you feel smaller. Default 43.2.", 43.2, 20, 80, 0.5, 1),

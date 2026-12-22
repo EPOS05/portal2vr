@@ -18,6 +18,7 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 * Motion controls for the portal gun and grabbable objects
 * Portal gun sits in your hand out of the box, with offsets to fine-tune it
 * Laser pointer or aim dot that shows where your portal will land
+* The gun in your hand stops at walls instead of going through them
 * Room-scale walking with wall collision (the view fades to black if you look into a wall)
 * Peeking, shooting and walking through portals with your own movement, including floor and ceiling portals
   (the view turns with the exit portal)
@@ -78,6 +79,7 @@ These options are in `VR/config.txt`:
 | `AimMode` | `0` = none, `1` = dot where the shot lands, `2` = laser |
 | `CrosshairSize` | Size of the aim dot. A `VR/crosshair.png` with a transparent background replaces the dot |
 | `GunEffectFix` | Keeps the laser and gun effects attached to the gun |
+| `GunCollision` | Walls stop the gun in your hand; its laser and shots move with it (on by default) |
 | `SteadyGun` | Keeps the gun still in your hand: no bob while walking, no trailing behind turns (on by default) |
 | `ApplyPitchAndRollPortalRotationOffset` | After going through, tilt the view with the exit portal and then level out |
 | `ViewmodelPosCustomOffsetX`, `Y`, `Z` | Nudge the portal gun's position. `0.0` is the built-in position |
@@ -85,7 +87,7 @@ These options are in `VR/config.txt`:
 ## VR settings (in-game)
 Open Portal 2's pause menu (or main menu) in VR: a small **VR SETTINGS** tab appears next to it. Point a controller at it
 and pull the trigger to open the panel; **BACK** closes it. Turning and comfort vignettes, controls (left-handed, aim
-indicator and dot size, recenter, room-scale walking and portals), portal gun offsets and visuals (world scale, IPD, anti-aliasing, tilt through
+indicator and dot size, recenter, room-scale walking and portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, tilt through
 portals, steady gun) are all there. Changes apply immediately and are saved to
 `VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
 Source: [`L4D2VR/menu/`](L4D2VR/menu) and [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_settings.cpp).

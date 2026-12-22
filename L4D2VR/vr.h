@@ -144,6 +144,13 @@ public:
 	bool m_RecreateBeam = false;
 	bool m_SteadyGun = true;				// config "SteadyGun": no gun bob
 	bool m_GunEffectFix = true;			// config "GunEffectFix": effects stay on the gun
+	bool m_GunCollision = true;			// config "GunCollision": walls stop the gun in your hand
+	Vector m_GunPush = { 0,0,0 };		// how far walls currently hold the gun away from the controller
+	void *m_ServerPlayer = nullptr;		// the server's copy of you, and when it was last seen
+	unsigned long m_ServerPlayerTick = 0;
+	unsigned long m_VerticalMoveTick = 0;	// when you last went up or down
+	void TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &trace);
+	void UpdateGunCollision(void *localPlayer);
 	float m_CrosshairSize = 1.0f;
 	bool m_AimDotIsImage = false;
 

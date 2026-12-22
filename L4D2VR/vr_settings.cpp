@@ -163,6 +163,7 @@ public:
         b("RoomScale", vr->m_RoomScale);
         b("RoomScalePortals", vr->m_RoomScalePortals);
         b("SteadyGun", vr->m_SteadyGun);
+        b("GunCollision", vr->m_GunCollision);
         f("CrosshairSize", vr->m_CrosshairSize);
         b("ApplyPitchAndRollPortalRotationOffset", vr->m_ApplyPitchAndRollPortalRotationOffset);
         f("VignetteWalking", vr->m_VignetteWalking);
