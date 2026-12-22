@@ -147,16 +147,6 @@ launcher/p2vr/modconfig.py  comment-preserving config.txt editor
 1. In the launcher press **REMOVE VR MOD** (it removes the mod from your Portal 2 folder).
 2. Delete the launcher folder. Its `data` folder is the only place it writes to, so nothing is left behind.
 
-## Releasing
-On Windows, with Visual Studio and Python, double-click **`BUILD RELEASE.bat`**.
-
-1. Type the new launcher and mod versions, or press Enter to keep one.
-2. Wait while it builds and tests. It then opens the `release` folder and a filled-in GitHub release page.
-3. Drag `Portal2VRComplete.zip` onto that page and press **Publish release**.
-
-The launcher reads both versions from the release tag (`launcher-v4.3.0-mod-v0.5.0`), so leave the tag as it is.
-Put private files in `work/`: git ignores it.
-
 ## Troubleshooting
 If the portal gun is not in your hand after updating from an older version:
 * Set `ViewmodelPosCustomOffsetX`, `Y` and `Z` in `VR/config.txt` to `0.0`. The correction is now built in, and your
