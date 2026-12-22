@@ -136,6 +136,8 @@ public:
 	Vector m_RoomScaleLastBody = { 0,0,0 };
 	bool m_WalkStickActive = false;
 	bool m_RoomScalePortals = true;			// config "RoomScalePortals": walk and peek through portals
+	bool m_RoomScaleCoasting = false;	// a push just ended and the body is still sliding
+	unsigned long m_RoomScaleCoastTick = 0;	// when that slide began
 	bool m_RoomScalePushing = false;		// the body is blocked: let the game's own movement follow the head
 	vr::VROverlayHandle_t m_WallFadeHandle = vr::k_ulOverlayHandleInvalid;
 	void UpdateWallFade();
@@ -322,6 +324,7 @@ public:
 	void ResetPosition();
 	bool IsRoomScaleDriving() const { return m_RoomScale && m_6DOF && m_RoomScaleDriving; }
 	Vector GetHeadOffset() const;		// what the head's position adds to the camera and the controllers
+	bool OverFloorPortal(const Vector &origin);
 	void MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandleEntity *passEntity);
 	Vector SlideMove(IHandleEntity *passEntity, const Vector &start, const Vector &delta);
 	void UpdateVignette(float walkAmount);

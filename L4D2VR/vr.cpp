@@ -1187,6 +1187,10 @@ void VR::TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &t
 
     if (!m_Game->m_EngineTraceServer || !m_ServerPlayer || GetTickCount() - m_ServerPlayerTick > 500)
         return;
+    // In a moving elevator the server's walls run ahead of what you see, which made the gun jitter. Use only the
+    // client's then. (Turning collision off altogether let the gun go through things and jump back.)
+    if (GetTickCount() - m_VerticalMoveTick < 250)
+        return;
     CTraceFilterSkipOne serverFilter((IHandleEntity*)m_ServerPlayer);
     CGameTrace server;
     m_Game->m_EngineTraceServer->TraceRay(copy, kGunSolidMask, &serverFilter, &server);
@@ -1215,9 +1219,6 @@ void VR::UpdateGunCollision(void *localPlayer)
 {
     m_GunPush = Vector(0, 0, 0);    // so the positions below are the controller's own
     if (!m_GunCollision || !m_6DOF)
-        return;
-    // In a moving elevator the walls and your view are slightly out of step, which made the gun jitter.
-    if (GetTickCount() - m_VerticalMoveTick < 250)
         return;
     // C_BasePlayer::GetActiveWeapon. Empty hands go where they like.
     if (!(*(int(__thiscall**)(void*))(*(uintptr_t*)localPlayer + 968))(localPlayer))
@@ -1693,6 +1694,15 @@ Vector VR::SlideMove(IHandleEntity *passEntity, const Vector &start, const Vecto
     return pos;
 }
 
+// Is the middle of the player, standing here, over the opening of a portal in the floor?
+bool VR::OverFloorPortal(const Vector &origin)
+{
+    Ray_t down;
+    down.Init(origin + Vector(0, 0, kStepHeight), origin - Vector(0, 0, 40.0f));
+    float limit = 1.0f;
+    return m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(down, limit) != nullptr;
+}
+
 // Called once per server tick, before the game runs the player's commands.
 void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandleEntity *passEntity)
 {
@@ -1742,26 +1752,58 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
 
     // Teleported (checkpoint, level change): forget the stuck part of a lean.
     if (SquaredDistance(absOrigin, m_RoomScaleLastBody) > 100.0f * 100.0f)
+    {
         m_RoomScaleLeftover = Vector(0, 0, 0);
+        m_RoomScalePushing = false;
+        m_RoomScaleCoasting = false;
+        m_RoomScaleLastBody = absOrigin;
+    }
 
     float behind = sqrtf(m_RoomScaleLeftover.x * m_RoomScaleLeftover.x + m_RoomScaleLeftover.y * m_RoomScaleLeftover.y);
 
-    // What the game's movement covered since the last tick no longer has to be made up.
-    if (m_RoomScalePushing && behind > 0.0f)
+    // What the game's movement covered since the last tick comes off the head's lead, so the view stays put.
+    // That includes the slide after a push ends, which otherwise carried you on past your own head.
+    if ((m_RoomScalePushing || m_RoomScaleCoasting) && !m_WalkStickActive)
     {
-        const Vector toHead = m_RoomScaleLeftover * (1.0f / behind);
-        const Vector moved = absOrigin - m_RoomScaleLastBody;
-        const float covered = std::clamp(moved.x * toHead.x + moved.y * toHead.y, 0.0f, behind);
-        m_RoomScaleLeftover = m_RoomScaleLeftover - toHead * covered;
-        behind -= covered;
+        Vector moved = absOrigin - m_RoomScaleLastBody;
+        // A slide is short and level. Jumping, falling or still moving later is something else.
+        const bool slideOver = fabsf(moved.z) > 0.5f || GetTickCount() - m_RoomScaleCoastTick > 500;
+        if (!m_RoomScalePushing && slideOver)
+            moved = Vector(0, 0, 0);
+        moved.z = 0;
+        const Vector before = m_RoomScaleLeftover;
+        m_RoomScaleLeftover = m_RoomScaleLeftover - moved;
+        behind = sqrtf(m_RoomScaleLeftover.x * m_RoomScaleLeftover.x + m_RoomScaleLeftover.y * m_RoomScaleLeftover.y);
+        if (behind > 40.0f)
+        {
+            m_RoomScaleLeftover = m_RoomScaleLeftover * (40.0f / behind);
+            behind = 40.0f;
+        }
+
+        // Caught up or gone past: stop pushing, don't turn round and push back.
+        if (m_RoomScalePushing && before.x * m_RoomScaleLeftover.x + before.y * m_RoomScaleLeftover.y <= 0.0f)
+        {
+            m_RoomScalePushing = false;
+            m_RoomScaleCoasting = true;
+            m_RoomScaleCoastTick = GetTickCount();
+        }
+        else if (!m_RoomScalePushing && moved.x * moved.x + moved.y * moved.y < 0.01f)
+            m_RoomScaleCoasting = false;    // standing still again
     }
+    else
+        m_RoomScaleCoasting = false;
     m_RoomScaleLastBody = absOrigin;
 
     // Engine traces don't see the hole a portal cuts in a wall, but the game's movement does. Once the head is
     // well past the body, walk the body after it until it has caught up. Below that, the head can peek.
     constexpr float kPushStart = 24.0f, kPushStop = 2.0f;
     if (!m_RoomScalePortals || m_WalkStickActive || behind < kPushStop)
+    {
+        if (m_RoomScalePushing)
+            m_RoomScaleCoasting = true;
+            m_RoomScaleCoastTick = GetTickCount();
         m_RoomScalePushing = false;
+    }
     else if (behind > kPushStart)
         m_RoomScalePushing = true;
 
@@ -1802,23 +1844,17 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
     if (!IsFiniteVector(target))
         target = start;
 
-    // Stepping onto a floor portal: writing the position would skip the portal, so let the game walk there.
-    if (m_RoomScalePortals && !m_WalkStickActive)
+    // Up to the edge of a floor portal this is ordinary floor. Over the opening, don't write the position (also
+    // not while walking with the stick): a player put there directly can end up standing on the portal. Let the
+    // game walk you in once your head is half a body width further, so your whole body goes over the hole.
+    if (m_RoomScalePortals && OverFloorPortal(target))
     {
-        Ray_t down;
-        down.Init(target + Vector(0, 0, kStepHeight), target - Vector(0, 0, 40.0f));
-        float limit = 1.0f;
-        if (m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(down, limit))
-        {
-            const float length = sqrtf(wanted.x * wanted.x + wanted.y * wanted.y);
-            m_RoomScaleLeftover = length > 40.0f ? wanted * (40.0f / length) : wanted;
-            // Only once your head is clearly ahead. Starting at every small movement made you glide around
-            // on the tile. (It stops again when caught up, see above.)
-            constexpr float kPortalPushStart = 12.0f;
-            if (length > kPortalPushStart)
-                m_RoomScalePushing = true;
-            return;
-        }
+        const float length = sqrtf(wanted.x * wanted.x + wanted.y * wanted.y);
+        m_RoomScaleLeftover = length > 40.0f ? wanted * (40.0f / length) : wanted;
+        constexpr float kPortalPushStart = 16.0f;
+        if (!m_WalkStickActive && length > kPortalPushStart)
+            m_RoomScalePushing = true;
+        return;
     }
 
     Vector leftover = wanted - (target - start);
