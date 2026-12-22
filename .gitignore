@@ -400,3 +400,18 @@ FodyWeavers.xsd
 
 # The sound cache must be tracked (it is part of the mod payload) although *.cache is ignored above
 !modfiles/portal2_dlc3/maps/soundcache/_master.cache
+
+
+# Portal 2 VR Complete: build output and private work files
+/release/
+/build_out/
+/work/
+/*.zip
+*.bak
+*.orig
+*.swp
+.venv/
+venv/
+.idea/
+.pytest_cache/
+/launcher/data/

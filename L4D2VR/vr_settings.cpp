@@ -47,7 +47,7 @@ double nowSeconds()
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-// The folder the launcher keeps its own logs in (%APPDATA%\\Portal2VRLauncher, or P2VR_DATA_DIR if that is set), so
+// The folder the launcher keeps its own logs in (%APPDATA%\\Portal2VRComplete, or P2VR_DATA_DIR if that is set), so
 // the panel's log sits next to launcher.log and is not left behind in the game folder when the mod is removed.
 // Empty if it cannot be made; the log is then simply not written.
 const std::filesystem::path &dataDir()
@@ -61,7 +61,15 @@ const std::filesystem::path &dataDir()
         if (d.empty())
         {
             value = nullptr;
-            if (_dupenv_s(&value, &n, "APPDATA") == 0 && value && *value) d = std::filesystem::path(value) / "Portal2VRLauncher";
+            if (_dupenv_s(&value, &n, "APPDATA") == 0 && value && *value)
+            {
+                const std::filesystem::path root(value);
+                d = root / "Portal2VRComplete";
+                // Keep using the folder from before the rename if it is the only one there
+                std::error_code old;
+                if (!std::filesystem::exists(d, old) && std::filesystem::is_directory(root / "Portal2VRLauncher", old))
+                    d = root / "Portal2VRLauncher";
+            }
             free(value);
         }
         if (!d.empty())
@@ -336,7 +344,7 @@ void VR::InitSettingsPanel()
     const vr::HmdVector2_t tabScale = { (float)menu::SettingsPanel::kTabWidth, (float)menu::SettingsPanel::kTabHeight };
     for (int i = 0; i < 2; ++i)
     {
-        m_Overlay->CreateOverlay(tabKeys[i], "Portal 2 VR Settings tab", &m_TabHandles[i]);
+        m_Overlay->CreateOverlay(tabKeys[i], "Portal 2 VR Complete Settings tab", &m_TabHandles[i]);
         m_Overlay->SetOverlayInputMethod(m_TabHandles[i], vr::VROverlayInputMethod_Mouse);
         m_Overlay->SetOverlayWidthInMeters(m_TabHandles[i], kTabWidthMeters);
         m_Overlay->SetOverlayMouseScale(m_TabHandles[i], &tabScale);
@@ -361,7 +369,7 @@ void VR::CreateSettingsLayer(int l)
         m_SettingsHandles[l][b] = vr::k_ulOverlayHandleInvalid;
         if (b >= copies) continue;
         const std::string key = "P2VRSettings" + std::to_string(l) + (b ? "B" : "A");
-        const vr::EVROverlayError cerr = m_Overlay->CreateOverlay(key.c_str(), "Portal 2 VR Settings", &m_SettingsHandles[l][b]);
+        const vr::EVROverlayError cerr = m_Overlay->CreateOverlay(key.c_str(), "Portal 2 VR Complete Settings", &m_SettingsHandles[l][b]);
         if (cerr != vr::VROverlayError_None)
             panelLog("CreateOverlay " + key + " failed (error " + std::to_string((int)cerr) + ")");
         m_Overlay->SetOverlayWidthInMeters(m_SettingsHandles[l][b], kPanelWidthMeters);

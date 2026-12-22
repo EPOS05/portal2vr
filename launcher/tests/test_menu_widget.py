@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """The launcher's menu canvas: clicks must land even while the status refresh keeps rebuilding the rows, and pointing
 at things must not repaint everything (that made the Advanced dialog's entry flicker)."""

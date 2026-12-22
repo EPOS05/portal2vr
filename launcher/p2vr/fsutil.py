@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """Small, careful file helpers (atomic writes, hashing, path safety)."""
 from __future__ import annotations

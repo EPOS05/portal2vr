@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """Where things live on disk.
 
@@ -17,7 +17,8 @@ import os
 import sys
 from pathlib import Path
 
-DATA_DIR_NAME = "Portal2VRLauncher"
+DATA_DIR_NAME = "Portal2VRComplete"
+OLD_DATA_DIR_NAME = "Portal2VRLauncher"  # used before the rename; kept so settings and backups are not lost
 
 
 def app_dir() -> Path:
@@ -54,6 +55,9 @@ def data_dir() -> Path:
     else:
         root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
         base = Path(root) / DATA_DIR_NAME
+    old = base.with_name(OLD_DATA_DIR_NAME)
+    if base.name == DATA_DIR_NAME and not base.exists() and old.is_dir():
+        base = old
     base.mkdir(parents=True, exist_ok=True)
     return base
 

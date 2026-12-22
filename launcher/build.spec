@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 import os
 import shutil
 
 # Build with:  pyinstaller build.spec
-# Output:      dist/portal2_vr_launcher/  (a folder: zip it as Portal2VR.zip and attach it to a `launcher-vX.Y.Z` release)
+# Output:      dist/portal2_vr_complete/  (a folder: zip it as Portal2VRComplete.zip and attach it to a `launcher-vX.Y.Z` release)
 #
 # A folder build (not one-file) on purpose: a one-file exe unpacks itself into %TEMP% on every start.
 # The current mod files are bundled in data/modfiles (no cost: nothing is unpacked at start). A mod update replaces
@@ -34,7 +34,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='portal2_vr_launcher',
+    name='portal2_vr_complete',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -57,7 +57,7 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='portal2_vr_launcher',
+    name='portal2_vr_complete',
 )
 
 # The mod files go in the data folder, the only place the launcher looks for them (not into _internal, where `datas`

@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 import json
 import time
@@ -108,17 +108,16 @@ def test_updating_while_switched_off_keeps_it_off(core, mod_source, game_dir, mo
 
 
 @pytest.mark.parametrize("switched_off", [False, True])
-def test_no_updating_while_the_mod_is_installed(core, monkeypatch, switched_off):
+def test_updating_an_installed_mod_reinstalls_it(core, monkeypatch, switched_off):
     fake_procs(monkeypatch)
     core.install(); wait(core)
     if switched_off:
         core.switch(False); wait(core)
     core.latest_release = type("Release", (), {"tag": "v99.0.0"})()
-    assert core.update_action() is None
-    downloaded = []
-    monkeypatch.setattr("p2vr.core.download_and_stage", lambda *a, **k: downloaded.append(a))
+    assert core.update_action()[0] == "update_files"
+    monkeypatch.setattr("p2vr.core.download_and_stage", lambda *a, **k: None)
     core.update_mod(); wait(core)
-    assert not downloaded and "Remove the VR mod first" in core.last_message().text
+    assert core.status(force=True).state == (ModState.DISABLED if switched_off else ModState.INSTALLED)
 
 
 def test_install_action_follows_state(core, monkeypatch):
@@ -142,7 +141,7 @@ def test_mod_files_can_be_updated_once_the_mod_is_removed(core, game_dir, monkey
     assert core.update_action()[0] == "update_files"
 
     downloaded = []
-    monkeypatch.setattr("p2vr.core.download_and_stage", lambda release, dest, progress=None, cancel=None: downloaded.append(dest))
+    monkeypatch.setattr("p2vr.core.download_and_stage", lambda release, dest, progress=None, cancel=None, **kw: downloaded.append(dest))
     assert core.perform("update_files")
     wait(core)
     assert downloaded == [paths.data_dir()]

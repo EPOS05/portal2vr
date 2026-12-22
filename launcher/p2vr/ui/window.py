@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """The launcher window, drawn the way Portal 2 draws its own menus.
 
@@ -24,6 +24,7 @@ from ..core import LauncherCore
 from ..installer import ModState
 from ..procs import open_folder, open_url
 from ..settings import DEFAULT_LAUNCH_OPTIONS, Settings
+from ..updater import LAUNCHER_TAG_PREFIX
 
 # ------------------------------------------------------------------ the game's look
 BG = "#14181d"            # behind everything, like the dark scene behind the game's menus
@@ -126,6 +127,7 @@ class GameMenu(tk.Canvas):
         self.W = width
         self.title = title
         self.header = header
+        self.header_state: object = None              # a change here repaints the header
         self.rows: List[MenuRow] = []
         self.button_rows: List[List[MenuButton]] = []
         self._hits: List[Tuple[Tuple, Tuple[int, int, int, int]]] = []
@@ -167,7 +169,7 @@ class GameMenu(tk.Canvas):
     # ------------------------------------------------------------ state
     def set(self, rows: List[MenuRow], button_rows: List[List[MenuButton]]) -> None:
         self.rows, self.button_rows = rows, button_rows
-        struct = (tuple((r.kind, id(r.widget) if r.widget else 0, tuple(b[0] for b in r.buttons)) for r in rows),
+        struct = (self.header_state, tuple((r.kind, id(r.widget) if r.widget else 0, tuple(b[0] for b in r.buttons)) for r in rows),
                   tuple(tuple((b.text, b.primary) for b in br) for br in button_rows))
         rsig = [(r.label, r.value, r.dot, r.on, r.enabled, r.sub, r.click is not None, tuple(b[2] for b in r.buttons))
                 for r in rows]
@@ -514,7 +516,7 @@ class LauncherWindow:
         enable_dpi_awareness()
         self.core = core
         self.root = tk.Tk()
-        self.root.title(f"Portal 2 VR Launcher {__version__}")
+        self.root.title("Portal 2 VR Complete")
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
@@ -524,6 +526,7 @@ class LauncherWindow:
         self._busy_hint = ""
         self._bar_idle = -1
         self._mod_acts: List[Tuple[str, str]] = []
+        self._versions: Tuple[Tuple[str, str, str, str], ...] = ()
         self._removable = False
         self._build()
         self._center()
@@ -577,10 +580,52 @@ class LauncherWindow:
             x += self._logo.width() + px(18)
         except Exception:
             pass
-        c.create_text(x, top + px(30), text="PORTAL 2 VR", font=tkfont.Font(family=FONT, size=-px(48), weight="bold"), fill=TEXT, anchor="w")
-        c.create_text(x + px(2), top + px(64), text=f"LAUNCHER {__version__}" + ("  -  NEW VERSION AVAILABLE" if self.core.launcher_update_available() else ""), font=c.f_btn, fill=MUTED, anchor="w")
-        c.create_rectangle(x, top + px(80), x + px(48), top + px(83), fill=TEAL, outline="")
+        # the two version boxes at the top right
+        right = c.W - margin
+        card_w, gap = px(140), px(12)
+        cards_left = right - len(self._versions) * (card_w + gap) + gap
+        size = 48                                   # a wider fallback font must not run into the boxes
+        while True:
+            big = tkfont.Font(family=FONT, size=-px(size), weight="bold")
+            if size <= 30 or x + big.measure("PORTAL 2 VR") <= cards_left - px(12):
+                break
+            size -= 2
+        c.create_text(x, top + px(26), text="PORTAL 2 VR", font=big, fill=TEXT, anchor="w")
+        c.create_text(x + px(2), top + px(64), text="COMPLETE", font=tkfont.Font(family=FONT, size=-px(26), weight="bold"),
+                      fill=TEAL, anchor="w")
+
+        for i, (caption, value, note, color) in enumerate(self._versions):
+            left = cards_left + i * (card_w + gap)
+            c.create_rectangle(left, top, left + card_w, top + px(84), fill="#20262d",
+                               outline=AMBER if color == AMBER else "#333b44")
+            mid = left + card_w // 2
+            c.create_text(mid, top + px(17), text=caption, font=(FONT, -px(15), "bold"), fill=MUTED)
+            c.create_text(mid, top + px(44), text=value, font=(FONT, -px(30), "bold"), fill=TEXT)
+            c.create_text(mid, top + px(70), text=note, font=(FONT, -px(15)), fill=color)
         return top + px(100)
+
+    def _version_cards(self, st) -> Tuple[Tuple[str, str, str, str], ...]:
+        """(caption, version, note, note colour) for the launcher and the mod."""
+        core = self.core
+
+        def plain(tag: str) -> str:
+            return tag[len(LAUNCHER_TAG_PREFIX):].lstrip("vV") if tag.startswith(LAUNCHER_TAG_PREFIX) else tag.lstrip("vV")
+
+        if core.launcher_update_available():
+            note, color = f"{plain(core.latest_launcher.tag)} available", AMBER
+        else:
+            note, color = ("up to date" if core.latest_launcher else "running now"), MUTED
+        launcher = ("LAUNCHER", __version__, note, color)
+
+        version = st.installed_version or st.source_version
+        if core.update_available():
+            note, color = f"{plain(core.latest_release.tag)} available", AMBER
+        else:
+            note = {ModState.INSTALLED: "installed", ModState.DISABLED: "switched off",
+                    ModState.NOT_INSTALLED: "not installed", ModState.NEEDS_UPDATE: "needs attention",
+                    ModState.NO_SOURCE: "not downloaded", ModState.NO_GAME: "no game folder"}.get(st.state, "")
+            color = MUTED
+        return (launcher, ("VR MOD", plain(version) if version else "-", note, color))
 
     def _center(self) -> None:
         self.root.update_idletasks()
@@ -610,7 +655,7 @@ class LauncherWindow:
         if chosen:
             ok, msg = self.core.set_game_path(chosen)
             if not ok:
-                messagebox.showwarning("Portal 2 VR Launcher", msg)
+                messagebox.showwarning("Portal 2 VR Complete", msg)
 
     def play(self) -> None:
         self.core.play()
@@ -677,7 +722,7 @@ class LauncherWindow:
         play_row = MenuRow("PLAY IN VR", kind="play", enabled=can_touch and st.can_switch_on, click=self.play)
 
         buttons = [[MenuButton("ADVANCED", self.open_advanced)]]
-        # INSTALL / REPAIR only when needed. UPDATE MOD only while the mod is not installed.
+        # INSTALL / REPAIR only when needed. UPDATE when the mod or the launcher has a newer version.
         if not busy:                  # while a task runs keep what was there (greyed), so nothing jumps around
             self._mod_acts = [x for x in (core.install_action(), core.update_action()) if x]
             self._removable = core.mod_in_game()
@@ -685,14 +730,12 @@ class LauncherWindow:
             buttons[0].append(MenuButton("REMOVE VR MOD", self.on_uninstall, can_touch))
         for action_id, _ in self._mod_acts:
             if action_id == "update_files":
-                text = "update mod"
+                text = "update"
             else:
                 text = f"{action_id} vr mod" if action_id in ("install", "download") else f"{action_id} mod"
             buttons[0].append(MenuButton(text.upper(), lambda a=action_id: core.perform(a),
                                          not running and not busy, primary=True))
-        lrel = core.latest_launcher
-        if core.launcher_update_available() and lrel:
-            buttons[0].append(MenuButton("UPDATE LAUNCHER", lambda: open_url(lrel.page or GITHUB_URL), primary=True))
+        self._versions = self.menu.header_state = self._version_cards(st)
         self.menu.set([game_row, mod_row, vr_row, switch_row, play_row], buttons)     # PLAY is always the last row
 
         self._set_hint(st, game_ok, running, busy)
@@ -728,9 +771,8 @@ class LauncherWindow:
             text = ""
             if st.state == ModState.DISABLED:
                 text = "The VR mod is off, so Portal 2 starts normally from Steam. PLAY IN VR switches it back on first."
-            if self.core.mod_in_game() and (self.core.update_available() or
-                                            (st.state == ModState.NEEDS_UPDATE and not st.missing)):
-                text = "To update the mod, press REMOVE VR MOD first. Then update and install it again."
+            if st.state == ModState.NEEDS_UPDATE and not st.missing:
+                text = "A different mod version is installed. Press REMOVE VR MOD, then install again."
             elif st.state == ModState.NOT_INSTALLED:
                 text = "Install the VR mod to play in VR."
         if self.hint.cget("text") != text:
@@ -779,6 +821,12 @@ class LauncherWindow:
         def tick() -> None:
             nonlocal announce
             try:
+                if core.restart_requested and not core.busy:
+                    self.close()
+                    return
+                if core.manual_update_page and not core.busy:
+                    open_url(core.manual_update_page)
+                    core.manual_update_page = None
                 self.refresh()
                 if announce and not core.busy:          # the check on start just finished: once only
                     announce = False

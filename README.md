@@ -1,6 +1,21 @@
-<p align="center"><img src="imgs/icon.png" width="128" alt="Portal 2 VR icon"></p>
+<p align="center"><img src="imgs/icon.png" width="128" alt="Portal 2 VR Complete icon"></p>
 
-# Portal 2 VR
+# Portal 2 VR Complete
+
+**A continuation of the Portal 2 VR mod that greatly improves on the original, with its own launcher, all in one.**
+
+Portal 2 VR Complete picks up where [Gistix/portal2vr](https://github.com/Gistix/portal2vr) left off.
+
+| Compared with the original | What you get here |
+|---|---|
+| Room-scale | Reworked: walk in your room with wall collision |
+| Portals | Peek, shoot and walk through them with your own movement |
+| Aiming | Portal gun fitted to your hand, laser or aim dot, the gun stops at walls |
+| Menus | A VR SETTINGS panel next to the pause menu |
+| Comfort | Turning and comfort vignettes, steady gun |
+| Setup | A launcher that installs, updates, switches off and removes the mod |
+
+Several of these build on other community projects, listed in [Credits](#credits).
 
 Play Portal 2 in VR with a headset and motion controllers (SteamVR / OpenVR). This repository holds everything in one
 place: the **mod** (C++), the **launcher** that installs and starts it (Python), and the **files the launcher installs**.
@@ -11,6 +26,16 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 > measure while a modified DLL is loaded. The mod refuses to start without it.
 
 [![Portal 2 VR Mod First 20 Minutes (YouTube)](https://img.youtube.com/vi/nQZ601kEDFI/0.jpg)](https://www.youtube.com/watch?v=nQZ601kEDFI)
+
+## The launcher and the in-game VR menu
+**The launcher** installs the mod, keeps it up to date and starts Portal 2 in VR. Launcher and mod versions are shown at the top.
+
+<p align="center"><img src="imgs/launcher.png" width="480" alt="The Portal 2 VR Complete launcher"></p>
+
+**The VR SETTINGS menu** opens next to Portal 2's own pause menu, so you can change comfort, controls, weapon and visual
+options without leaving the game. Its four pages are shown here.
+
+<p align="center"><img src="imgs/vr-settings.png" width="800" alt="The four pages of the in-game VR SETTINGS panel"></p>
 
 ## Things that work
 * Singleplayer
@@ -32,17 +57,15 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 * CPU is underutilized
 
 ## How to use
-1. Download **[Portal2VR.zip](https://github.com/EPOS05/portal2vr/releases/latest/download/Portal2VR.zip)** and unzip it anywhere.
-2. Run `portal2_vr_launcher.exe` and press **INSTALL VR MOD**. If it can't find Portal 2, press **BROWSE** and pick the folder first.
+1. Download **[Portal2VRComplete.zip](https://github.com/EPOS05/Portal2VR-Complete/releases/latest/download/Portal2VRComplete.zip)** and unzip it anywhere.
+2. Run `portal2_vr_complete.exe` and press **INSTALL VR MOD**. If it can't find Portal 2, press **BROWSE** and pick the folder first.
 3. Connect your headset and press **PLAY IN VR**.
 4. To recenter the camera height, press down on the left stick.
 
 **Playing without VR:** set **VR mod switch** to **Disabled**, then start Portal 2 from Steam as usual.
 
-**Updating:** when a newer launcher is out, an update button appears in the launcher. UPDATE MOD appears for a newer mod only
-while the mod is not installed: press **REMOVE VR MOD** first, then update and install again. When replacing the launcher folder
-with a newer one, unzip it into a new folder and copy everything in the old `data` folder **except `modfiles`** into the new
-`data` folder to keep your settings and backups.
+**Updating:** when there is something newer, press **UPDATE**. The launcher updates only what changed (mod, launcher or both),
+keeps your settings and backups, reinstalls the mod if it was installed, and restarts itself if the launcher changed.
 
 <details>
 <summary>Manual install (without the launcher)</summary>
@@ -106,12 +129,9 @@ dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
 * **Install / update / remove:** copies the files of `modfiles/` into the Portal 2 folder, verified by hash. `VR/config.txt` is
   never overwritten; new options are merged in.
 * **VR mod ON / OFF:** renames the mod's files to `*.vr_off` and back, so Portal 2 starts normally from Steam while it is off.
-* **Updates** (checked on start, or Advanced -> CHECK UPDATES): looks at the GitHub releases of this repository twice. The newest
-  mod release (tag `v0.3.0`, a `.zip` asset) is compared with the `version.json` of the mod files it has and offered when
-  newer. The newest launcher release (tag `launcher-v4.0.0`, a `.zip` asset) is compared with the launcher's own version;
-  when newer, an UPDATE LAUNCHER button appears that opens the release page. UPDATE MOD appears the same way, only while the
-  mod is not installed, and replaces `data/modfiles` as a whole. Settings, logs and mod files live in the
-  `data` folder next to the launcher exe (or in `%APPDATA%\Portal2VRLauncher` if that folder isn't writable).
+* **Updates** (checked on start, or Advanced -> CHECK UPDATES): finds the newest GitHub release that has
+  `Portal2VRComplete.zip` and both versions in its tag, and compares the launcher and mod versions separately. Only the newer part is
+  applied (the whole zip is downloaded). Settings, logs and mod files live in the `data` folder next to the launcher exe.
 
 ```
 launcher/main.py            entry point
@@ -128,22 +148,14 @@ launcher/p2vr/modconfig.py  comment-preserving config.txt editor
 2. Delete the launcher folder. Its `data` folder is the only place it writes to, so nothing is left behind.
 
 ## Releasing
-Players only ever download **one file**: `Portal2VR.zip` (the launcher with the current mod files inside). Mod updates after
-that arrive through the launcher, so the mod and the launcher have their own releases:
+On Windows, with Visual Studio and Python, double-click **`BUILD RELEASE.bat`**.
 
-| Release | Tag | Asset | "Latest release"? |
-|---|---|---|---|
-| Launcher | `launcher-v4.0.0` | `Portal2VR.zip`: the zipped `dist/portal2_vr_launcher/` folder | **yes** |
-| Mod | `v0.3.0` | `portal2vr-mod.zip`: the contents of `modfiles/` (must contain `bin/d3d9.dll`) | **no** |
+1. Type the new launcher and mod versions, or press Enter to keep one.
+2. Wait while it builds and tests. It then opens the `release` folder and a filled-in GitHub release page.
+3. Drag `Portal2VRComplete.zip` onto that page and press **Publish release**.
 
-* The download link above is `releases/latest/download/Portal2VR.zip`. GitHub's "latest" is the newest release marked as latest,
-  so mod releases must be published with **"Set as the latest release" turned off** (`gh release create ... --latest=false`).
-  Otherwise the link breaks as soon as a mod release comes after a launcher release.
-* Name mod releases clearly ("Mod files v0.3.0 - installed by the launcher, you don't need to download this").
-* Tick "pre-release" for previews. Pre-releases are never "latest", so the download link needs at least one normal launcher release.
-* Set `__version__` in `launcher/p2vr/__init__.py` to the launcher tag. Each release has exactly one `.zip`.
-* Why a folder and not one exe: a one-file exe unpacks itself into the temp folder on every start. The folder has no such cost,
-  so the mod files can safely be bundled in it.
+The launcher reads both versions from the release tag (`launcher-v4.3.0-mod-v0.5.0`), so leave the tag as it is.
+Put private files in `work/`: git ignores it.
 
 ## Troubleshooting
 If the portal gun is not in your hand after updating from an older version:
@@ -168,7 +180,7 @@ If the game is crashing, try:
 ## Build
 
 **Mod** (Windows, Visual Studio 2026 (platform toolset v145) with the "Desktop development with C++" workload)
-1. `git clone --recurse-submodules https://github.com/EPOS05/portal2vr.git`
+1. `git clone --recurse-submodules https://github.com/EPOS05/Portal2VR-Complete.git`
 2. Open `l4d2vr.sln`, set the configuration to **x86** Debug or Release.
 3. Build -> Build Solution. The post-build step copies `d3d9.dll` to `modfiles\bin\`.
 
@@ -178,7 +190,7 @@ cd launcher
 pip install -r requirements.txt   # pytest + pyinstaller, only for tests and building the launcher
 python main.py                    # run it
 python -m pytest tests            # installer, switch on/off, launching, updater, Steam detection, menu widget
-pyinstaller build.spec            # dist/portal2_vr_launcher/ (a folder, zip it for the release; UPX is off on purpose: antivirus)
+pyinstaller build.spec            # dist/portal2_vr_complete/ (a folder, zip it for the release; UPX is off on purpose: antivirus)
 ```
 **Settings-panel tests** (no headset or Windows needed)
 ```

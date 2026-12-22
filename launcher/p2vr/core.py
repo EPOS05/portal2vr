@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """UI-independent brain of the launcher.
 
@@ -24,12 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Deque, Dict, Optional, Tuple
 
-from . import __version__, paths, procs, steam
+from . import __version__, paths, procs, selfupdate, steam
 from .fsutil import HashCache
 from .installer import MANIFEST, InstallError, Installer, ModState, ModStatus
 from .settings import DEFAULT_LAUNCH_OPTIONS, Settings
-from .updater import (LAUNCHER_TAG_PREFIX, ReleaseInfo, UpdateError, download_and_stage, fetch_latest_launcher_release,
-                      fetch_latest_release, read_version)
+from .updater import (LAUNCHER_TAG_PREFIX, ReleaseInfo, UpdateError, download_and_stage, fetch_bundle, read_version)
 
 log = logging.getLogger("p2vr.core")
 
@@ -92,6 +91,8 @@ class LauncherCore:
         self.latest_release: Optional[ReleaseInfo] = None
         self.latest_launcher: Optional[ReleaseInfo] = None
         self.update_error: Optional[str] = None
+        self.restart_requested = False          # the window closes so the launcher can be replaced
+        self.manual_update_page: Optional[str] = None
         self.cancel_event = threading.Event()
 
         self._status_cache: Tuple[float, Optional[ModStatus]] = (0.0, None)
@@ -264,7 +265,7 @@ class LauncherCore:
         inst = self._require_game()
         self._refuse_if_game_running()
         was_off = inst.status().state == ModState.DISABLED
-        self.log("Installing Portal 2 VR mod...")
+        self.log("Installing Portal 2 VR Complete mod...")
         notes = inst.install(self._progress)
         for n in notes:
             self.log(n)
@@ -288,7 +289,7 @@ class LauncherCore:
     def uninstall_now(self, keep_settings: bool = True) -> None:
         inst = self._require_game()
         self._refuse_if_game_running()
-        self.log("Uninstalling Portal 2 VR mod...")
+        self.log("Uninstalling Portal 2 VR Complete mod...")
         for n in inst.uninstall(keep_settings, self._progress):
             self.log(n)
         self.invalidate_status()
@@ -303,44 +304,52 @@ class LauncherCore:
     # -- updates --------------------------------------------------------------
     def check_update_now(self) -> Optional[ReleaseInfo]:
         self.update_error = None
-        self._check_launcher_update()
         try:
-            rel = fetch_latest_release(self.settings.include_prereleases)
+            self.latest_release, self.latest_launcher = fetch_bundle(self.settings.include_prereleases)
         except UpdateError as exc:
             self.update_error = str(exc)
+            self.latest_launcher = None
             self.log(f"Update check failed: {exc}", "warn")
             return None
-        self.latest_release = rel
         if self.update_available():
-            self.log(f"Mod update available: {rel.tag} (you have {self.source_version() or 'unknown'}).", "ok")
-        else:
-            self.log(f"Mod files are up to date ({self.source_version() or rel.tag}).")
-        return rel
-
-    def _check_launcher_update(self) -> None:
-        try:
-            self.latest_launcher = fetch_latest_launcher_release(self.settings.include_prereleases)
-        except UpdateError as exc:
-            self.latest_launcher = None
-            self.log(f"Launcher update check failed: {exc}", "warn")
-            return
+            self.log(f"Mod update available: {self.latest_release.tag} (you have {self.source_version() or 'unknown'}).", "ok")
         if self.launcher_update_available():
             self.log(f"Launcher update available: {self.latest_launcher.tag} (you have {__version__}).", "ok")
+        if not (self.update_available() or self.launcher_update_available()):
+            self.log("Launcher and mod files are up to date.")
+        return self.latest_release
 
     def check_update(self, on_done=None) -> bool:
         return self.start_task("Checking for updates", lambda: self.check_update_now(), on_done)
 
     def update_mod_now(self) -> None:
-        """Download the newest release. Only while the mod is not in the game folder, so the two can't get out of step."""
+        """Download the newest release and apply only what is newer: mod files, launcher, or both."""
         self.status(force=True)
-        if self.mod_in_game():
-            raise InstallError("Remove the VR mod first, then update.")
-        rel = self.latest_release or fetch_latest_release(self.settings.include_prereleases)
-        self.latest_release = rel
-        self.log(f"Downloading mod {rel.tag}...")
-        download_and_stage(rel, paths.data_dir(), self._progress, self.cancel_event)
+        if not self.latest_release:
+            self.latest_release, self.latest_launcher = fetch_bundle(self.settings.include_prereleases)
+        rel = self.latest_release
+        mod = self.update_available() or self.status().state == ModState.NO_SOURCE
+        launcher = self.launcher_update_available()
+        replace = launcher and selfupdate.supported()
+        if launcher and not replace:
+            self.manual_update_page = self.latest_launcher.page
+            self.log("This launcher can't replace itself here: download the new one from the release page.", "warn")
+        if not (mod or replace):
+            return
+        installed = mod and self.mod_in_game()
+        if installed:
+            self._refuse_if_game_running()
+        new_dir = paths.data_dir() / "_launcher_new" if replace else None
+        self.log("Downloading update...")
+        download_and_stage(rel, paths.data_dir(), self._progress, self.cancel_event, mod=mod, launcher_to=new_dir)
         self.invalidate_status()
-        self.log(f"Mod files {rel.tag} downloaded.", "ok")
+        if mod:
+            self.log(f"Mod files {rel.tag} downloaded.", "ok")
+        if installed:
+            self.install_now()
+        if replace:
+            selfupdate.start(new_dir)
+            self.restart_requested = True
 
     def update_mod(self, on_done=None) -> bool:
         return self.start_task("Updating mod", self.update_mod_now, on_done)
@@ -360,10 +369,12 @@ class LauncherCore:
         return None
 
     def update_action(self) -> Optional[Tuple[str, str]]:
-        """(id, label) of the button that fetches newer mod files; only while the mod is not installed."""
-        if self.busy or self.mod_in_game() or not self.update_available() or self.status().state == ModState.NO_SOURCE:
-            return None                                   # NO_SOURCE: install_action already offers the download
-        return ("update_files", "Update mod files")
+        """(id, label) of the one update button, for the mod, the launcher or both."""
+        if self.busy or not (self.update_available() or self.launcher_update_available()):
+            return None
+        if self.status().state == ModState.NO_SOURCE and not self.launcher_update_available():
+            return None                                   # install_action already offers the download
+        return ("update_files", "Update")
 
     def perform(self, action_id: str) -> bool:
         if action_id == "detect":

@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 import hashlib
 import io
@@ -81,9 +81,9 @@ def test_release_selection_skips_drafts_and_optionally_prereleases(server):
 def test_launcher_and_mod_releases_are_told_apart_by_tag(server):
     asset = lambda n: [{"name": n, "size": 1, "browser_download_url": server.url + "/" + n}]
     server.routes["/api"] = (200, json.dumps([
-        {"tag_name": "launcher-v4.1.0", "html_url": "https://example/l", "assets": asset("portal2_vr_launcher.zip")},
+        {"tag_name": "launcher-v4.1.0", "html_url": "https://example/l", "assets": asset("portal2_vr_complete.zip")},
         {"tag_name": "v0.3.0", "html_url": "https://example/m", "assets": asset("mod.zip")},
-        {"tag_name": "launcher-v4.0.0", "assets": asset("portal2_vr_launcher.zip")},
+        {"tag_name": "launcher-v4.0.0", "assets": asset("portal2_vr_complete.zip")},
     ]).encode(), {})
     assert fetch_latest_release(True, api_url=server.url + "/api").tag == "v0.3.0"
     rel = fetch_latest_launcher_release(True, api_url=server.url + "/api")

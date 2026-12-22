@@ -1,4 +1,4 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 """Minimal parser for Valve's KeyValues ("VDF") text format - enough for libraryfolders.vdf / appmanifest_*.acf."""
 from __future__ import annotations

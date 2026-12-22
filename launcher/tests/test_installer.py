@@ -1,10 +1,11 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
 import shutil
 
 import pytest
 
 from p2vr.installer import CONFIG_REL, InstallError, Installer, ModState, list_mod_files
+from p2vr.updater import read_version
 
 
 def make(mod_source, game_dir, tmp_path):
@@ -17,7 +18,7 @@ def test_fresh_install_and_status(mod_source, game_dir, tmp_path):
     inst.install()
     st = inst.status()
     assert st.state == ModState.INSTALLED and st.launchable
-    assert st.installed_version == "v0.3.0"
+    assert st.installed_version == read_version(mod_source)
     for rel in list_mod_files(mod_source):
         assert (game_dir / rel).is_file()
     assert not list(game_dir.rglob("*.p2vr_tmp"))

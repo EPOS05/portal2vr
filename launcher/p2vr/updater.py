@@ -1,6 +1,6 @@
-# Portal 2 VR Launcher. Copyright (C) 2026 EPOS05
+# Portal 2 VR Complete. Copyright (C) 2026 EPOS05
 # SPDX-License-Identifier: GPL-3.0-only
-"""Fetch the latest Portal 2 VR mod release from GitHub and stage it safely.
+"""Fetch the latest Portal 2 VR Complete mod release from GitHub and stage it safely.
 
 Improvements over the old launcher:
 * uses only the standard library (no `requests`),
@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -35,6 +36,10 @@ API_URL = GITHUB_RELEASES_API
 LAUNCHER_TAG_PREFIX = "launcher-"   # launcher releases are tagged launcher-v4.0.0, mod releases v0.3.0
 MARKER_FILE = "bin/d3d9.dll"          # a valid mod archive must contain this
 VERSION_FILE = "version.json"
+BUNDLE_NAME = "Portal2VRComplete.zip"
+# a release tag carries both versions, e.g. launcher-v4.3.0-mod-v0.5.0
+BUNDLE_TAG = re.compile(r"launcher-v(\d+(?:\.\d+)*)-mod-(v\d+(?:\.\d+)*(?:-[\w.]+)?)", re.IGNORECASE)
+EXE_NAME = "portal2_vr_complete.exe"
 
 ProgressCb = Callable[[float, str], None]
 
@@ -62,7 +67,7 @@ class ReleaseInfo:
 
 def _headers() -> dict:
     return {
-        "User-Agent": f"Portal2VRLauncher/{__version__}",
+        "User-Agent": f"Portal2VRComplete/{__version__}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
@@ -136,6 +141,37 @@ def fetch_latest_launcher_release(include_prereleases: bool = True, timeout: flo
     return _fetch_release(include_prereleases, timeout, api_url, opener, launcher=True)
 
 
+def fetch_bundle(include_prereleases: bool = True, timeout: float = 15, api_url: str = API_URL,
+                 opener=urllib.request.urlopen):
+    """Newest release holding the bundle zip, with both versions in its tag. Returns (mod, launcher): both point at
+    the same zip, and each carries its own version, so the two are compared separately."""
+    with _open(api_url, timeout, opener) as resp:
+        try:
+            releases = json.loads(resp.read().decode("utf-8"))
+        except ValueError as exc:
+            raise UpdateError("GitHub sent an unreadable answer.") from exc
+    if not isinstance(releases, list):
+        raise UpdateError("Unexpected answer from GitHub.")
+    for rel in releases:
+        if rel.get("draft") or (rel.get("prerelease") and not include_prereleases):
+            continue
+        zipped = next((a for a in rel.get("assets", []) if a.get("name") == BUNDLE_NAME), None)
+        versions = BUNDLE_TAG.fullmatch(str(rel.get("tag_name", "")).strip())
+        if not zipped or not versions:
+            continue
+        launcher, mod = versions.group(1), versions.group(2)
+        digest = str(zipped.get("digest") or "")
+
+        def part(tag: str) -> ReleaseInfo:
+            return ReleaseInfo(tag, str(rel.get("name") or tag), bool(rel.get("prerelease")),
+                               str(rel.get("published_at") or ""), BUNDLE_NAME, str(zipped["browser_download_url"]),
+                               int(zipped.get("size") or 0),
+                               digest.split(":", 1)[1] if digest.startswith("sha256:") else None,
+                               str(rel.get("html_url") or ""))
+        return part(mod), part(LAUNCHER_TAG_PREFIX + "v" + launcher)
+    raise UpdateError("No downloadable release found on GitHub.")
+
+
 def read_version(mod_dir: Path) -> Optional[str]:
     try:
         return json.loads((Path(mod_dir) / VERSION_FILE).read_text(encoding="utf-8")).get("tag")
@@ -146,15 +182,19 @@ def read_version(mod_dir: Path) -> Optional[str]:
 def _find_mod_root(staging: Path) -> Optional[Path]:
     """The archive may have the files at top level or wrapped in one folder."""
     for depth_dir in [staging, *[p for p in staging.iterdir() if p.is_dir()]]:
-        if (depth_dir / MARKER_FILE).is_file():
-            return depth_dir
+        for root in (depth_dir, depth_dir / "data" / "modfiles"):   # plain mod zip, or the bundle
+            if (root / MARKER_FILE).is_file():
+                return root
     return None
 
 
 def download_and_stage(release: ReleaseInfo, dest_root: Path, progress: Optional[ProgressCb] = None,
                        cancel: Optional[threading.Event] = None, timeout: float = 30,
-                       opener=urllib.request.urlopen) -> Path:
-    """Download `release` and install it as <dest_root>/modfiles. Returns that folder."""
+                       opener=urllib.request.urlopen, mod: bool = True, launcher_to: Optional[Path] = None) -> Path:
+    """With `launcher_to`, the launcher folder of a bundle is also unpacked there (without its data folder).
+    With mod=False the mod files are left alone.
+
+    Download `release` and install it as <dest_root>/modfiles. Returns that folder."""
     dest_root = Path(dest_root)
     work = dest_root / "_download"
     if work.exists():
@@ -202,9 +242,18 @@ def download_and_stage(release: ReleaseInfo, dest_root: Path, progress: Optional
         except ValueError as exc:
             raise UpdateError(str(exc)) from exc
 
+        if launcher_to is not None:
+            app = next((d for d in [staging, *staging.iterdir()] if (d / EXE_NAME).is_file()), None)
+            if app is None:
+                raise UpdateError(f"The archive has no launcher ({EXE_NAME} missing).")
+            shutil.rmtree(launcher_to, ignore_errors=True)
+            shutil.copytree(app, launcher_to, ignore=lambda d, names: ["data"] if Path(d) == app else [])
+        if not mod:
+            return dest_root / "modfiles"
+
         root = _find_mod_root(staging)
         if root is None:
-            raise UpdateError(f"The archive does not look like the Portal 2 VR mod ({MARKER_FILE} missing).")
+            raise UpdateError(f"The archive does not look like the Portal 2 VR Complete mod ({MARKER_FILE} missing).")
         (root / VERSION_FILE).write_text(json.dumps({"tag": release.tag}), encoding="utf-8")
 
         # swap in: new -> modfiles, keeping the old one until the move succeeded
