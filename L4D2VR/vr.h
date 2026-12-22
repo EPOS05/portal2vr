@@ -12,6 +12,8 @@ class IDirect3DTexture9;
 class IDirect3DSurface9;
 class ITexture;
 class IHandleEntity;
+class CGameTrace;
+struct Ray_t;
 
 namespace menu { class SettingsPanel; class SettingsHost; }
 
@@ -304,6 +306,8 @@ public:
 	Vector m_BodyAtView;					// where the copy of your body next to your eyes would be
 	bool m_EffectsThroughPortal = false;	// gun through a portal, head not: gun and its effects show at the other portal
 	VMatrix m_EffectsPortal;
+	void *m_RoomScaleServerPlayer = nullptr;
+	void TraceBody(const Ray_t &ray, unsigned int mask, IHandleEntity *passEntity, CGameTrace &trace);
 	Vector GetViewOriginLeft(Vector setupOrigin);
 	Vector GetViewOriginRight(Vector setupOrigin);
 	bool PressedDigitalAction(vr::VRActionHandle_t &actionHandle, bool checkIfActionChanged = false);

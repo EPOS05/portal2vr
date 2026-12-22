@@ -61,6 +61,7 @@ Walk around your room to move in the game. At a portal:
 * **Peek:** move your head a little way into the portal to look around on the other side.
 * **Shoot through:** reach the portal gun through and fire. Your head can stay behind, and you see the gun come out of
   the other portal, with its laser and lights.
+  Walls in front of that portal hide the parts of the gun you couldn't see.
 * **Walk through:** keep stepping forward and your body follows. Stepping over a floor portal drops you in.
 
 Peeking into a floor portal means getting your head below the game's floor, which your real floor mostly prevents, and a

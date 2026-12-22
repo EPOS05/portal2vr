@@ -48,6 +48,7 @@ class Game
 public:
     IClientEntityList* m_ClientEntityList = nullptr;
     IEngineTrace* m_EngineTrace = nullptr;
+    IEngineTrace* m_EngineTraceServer = nullptr;    // also sees what is only solid on the server
     IEngineClient* m_EngineClient = nullptr;
     IMaterialSystem* m_MaterialSystem = nullptr;
     IBaseClientDLL* m_BaseClientDll = nullptr;

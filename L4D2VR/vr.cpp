@@ -1426,10 +1426,38 @@ Vector VR::GetHeadOffset() const
     return m_HmdPosRelative;
 }
 
+namespace
+{
+    // For the server's trace: skip only the player. The other filter asks entities what they are through the
+    // client's method layout, which the server's entities don't share.
+    class CTraceFilterSkipOne : public CTraceFilter
+    {
+    public:
+        CTraceFilterSkipOne(IHandleEntity *passEntity) : CTraceFilter(passEntity, 0) {}
+        bool ShouldHitEntity(IHandleEntity *entity, int contentsMask) override { return entity != m_pPassEnt; }
+    };
+}
+
+// What blocks your body. Some things, such as parts of doors, are only solid on the server: walking into those
+// with the client's trace alone ends with the game pushing you back out.
+void VR::TraceBody(const Ray_t &ray, unsigned int mask, IHandleEntity *passEntity, CGameTrace &trace)
+{
+    CTraceFilterSkipNPCsAndPlayers filter(passEntity, 0);
+    Ray_t copy = ray;
+    m_Game->m_EngineTrace->TraceRay(copy, mask, &filter, &trace);
+
+    if (!m_Game->m_EngineTraceServer || !m_RoomScaleServerPlayer)
+        return;
+    CTraceFilterSkipOne serverFilter((IHandleEntity*)m_RoomScaleServerPlayer);
+    CGameTrace server;
+    m_Game->m_EngineTraceServer->TraceRay(copy, mask, &serverFilter, &server);
+    if (!server.startsolid && server.fraction < trace.fraction)
+        trace = server;
+}
+
 // Sweeps the player's box along delta: slides along walls and steps up onto low ledges.
 Vector VR::SlideMove(IHandleEntity *passEntity, const Vector &start, const Vector &delta)
 {
-    CTraceFilterSkipNPCsAndPlayers filter(passEntity, 0);
     Vector mins(-16, -16, 0);
     Vector maxs(16, 16, 72);
 
@@ -1437,7 +1465,7 @@ Vector VR::SlideMove(IHandleEntity *passEntity, const Vector &start, const Vecto
     {
         Ray_t ray;
         ray.Init(from, to, mins, maxs);
-        m_Game->m_EngineTrace->TraceRay(ray, kPlayerSolidMask, &filter, &trace);
+        TraceBody(ray, kPlayerSolidMask, passEntity, trace);
     };
 
     CGameTrace trace;
@@ -1520,6 +1548,7 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
         && SquaredDistance(clientOrigin, absOrigin) < 64.0f * 64.0f;
 
     m_RoomScaleDriving = fieldsMatch;
+    m_RoomScaleServerPlayer = fieldsMatch ? serverPlayer : nullptr;
     if (!fieldsMatch)
     {
         m_RoomScaleHasReference = false;
@@ -1630,27 +1659,27 @@ void VR::HideWallFade()
 
 void VR::UpdateWallFade()
 {
-    // Only when the head is somewhere the body couldn't follow: how far is it (with a margin for the near
+    // Only when the head is somewhere the body couldn't follow: how far are your eyes (with a margin for the near
     // clipping plane) beyond the first wall between the two?
     float alpha = 0.0f;
     const Vector lean(m_RoomScaleLeftover.x, m_RoomScaleLeftover.y, 0);
-    const float length = sqrtf(lean.x * lean.x + lean.y * lean.y);
     const int playerIndex = m_Game->m_EngineClient->GetLocalPlayer();
     void *player = m_Game->GetClientEntity(playerIndex);
-    if (IsRoomScaleDriving() && length > 1.0f && player)
+    if (IsRoomScaleDriving() && lean.x * lean.x + lean.y * lean.y > 1.0f && player)
     {
-        CTraceFilterSkipNPCsAndPlayers filter((IHandleEntity*)player, 0);
         const Vector start = m_SetupOrigin + Vector(0, 0, m_HmdPosRelative.z);
+        const Vector reach = GetViewOrigin(m_SetupOrigin) - start;     // the eyes sit ahead of the head's middle
+        const float length = sqrtf(reach.x * reach.x + reach.y * reach.y + reach.z * reach.z);
         Ray_t ray;
-        ray.Init(start, start + lean, Vector(-7, -7, -4), Vector(7, 7, 4));
+        ray.Init(start, start + reach, Vector(-9, -9, -4), Vector(9, 9, 4));
         CGameTrace trace;
-        m_Game->m_EngineTrace->TraceRay(ray, 0x4003, &filter, &trace);   // solid, moving brushes, windows
+        TraceBody(ray, 0x4003, (IHandleEntity*)player, trace);     // solid, moving brushes, windows
         Ray_t line;
-        line.Init(start, start + lean * (1.0f + 16.0f / length));     // past the head: the box below touches the wall first
+        line.Init(start, start + reach * (1.0f + 16.0f / (length + 0.01f)));    // past the head: the box touches first
         float limit = 1.0f;
         const bool throughPortal = m_RoomScalePortals && m_Game->m_Hooks->UTIL_Portal_FirstAlongRay(line, limit);
-        if (!trace.startsolid && !throughPortal)
-            alpha = std::clamp(length * (1.0f - trace.fraction) / 4.0f, 0.0f, 1.0f);
+        if (!trace.startsolid && trace.fraction < 1.0f && !throughPortal)
+            alpha = std::clamp((length * (1.0f - trace.fraction) + 1.0f) / 3.0f, 0.0f, 1.0f);
     }
     if (alpha <= 0.0f)
         return HideWallFade();

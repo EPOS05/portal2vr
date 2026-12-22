@@ -1,5 +1,6 @@
 #pragma once
 #include <iostream>
+#include <d3d9.h>
 #include "MinHook.h"
 #include "bitbuf.h"
 
@@ -271,6 +272,22 @@ public:
 	static inline tGetViewModel GetViewModel = nullptr;
 	static inline tGetHeldObject GetHeldObject = nullptr;
 	static inline Hook<tUpdateControlPoint> hkUpdateControlPoint;
+	typedef int(__thiscall *tDrawEffect)(void *, int, const void *);
+	static inline Hook<tDrawEffect> hkDrawEffect;
+	static int __fastcall dDrawEffect(void *ecx, void *edx, int flags, const void *instance);
+	typedef int(__cdecl *tViewModelDepth)();
+	static inline Hook<tViewModelDepth> hkViewModelDepth;
+	static int __cdecl dViewModelDepth();
+	static void DrawExitCopy();
+	static inline bool m_DrawingCopy = false;
+	static inline bool m_GunDrawn = false;	// the game drew the gun, so it wants it seen
+	static inline float m_CopyNear = 6.0f;	// near plane of the eye being drawn
+	typedef HRESULT(__stdcall *tSetRenderState)(IDirect3DDevice9 *, D3DRENDERSTATETYPE, DWORD);
+	static inline Hook<tSetRenderState> hkSetRenderState;
+	static HRESULT __stdcall dSetRenderState(IDirect3DDevice9 *device, D3DRENDERSTATETYPE state, DWORD value);
+	static IDirect3DDevice9 *ForceDepthTest(bool force);
+	static inline bool m_ForceDepth = false;
+	static inline DWORD m_WantedZEnable = 0, m_WantedZFunc = 0;	// what the game asked for meanwhile
 	static inline Hook<tGetAttachment> hkGetAttachment;
 	static inline HandEffect m_HandEffects[2] = {};	// top light, holding beams
 	static inline void *m_HandViewModel = nullptr;

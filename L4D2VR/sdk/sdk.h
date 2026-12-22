@@ -863,7 +863,7 @@ public:
 	virtual void GetRenderTargetDimensions(int& width, int& height) const = 0;
 	virtual void Bind();
 	virtual void BindLightmapPage();
-	virtual void DepthRange();
+	virtual void DepthRange(float zNear, float zFar);
 	virtual void ClearBuffers(bool bClearColor, bool bClearDepth, bool bClearStencil = false);
 	virtual void ReadPixels();
 	virtual void SetLightingState();

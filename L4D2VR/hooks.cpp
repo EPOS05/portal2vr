@@ -446,12 +446,20 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	// Close to a portal the near clipping plane cuts through its surface, which shows as a flash.
 	if (m_VR->EyeNearPortal(leftEye, leftThrough))
 		leftEyeView.zNear = 1;
-	m_VR->m_HideOwnModel = leftThrough || rightThrough;
+	// The gun's copy is compared with the level's depth, so both have to measure it the same way.
+	if (m_VR->m_EffectsThroughPortal)
+	{
+		leftEyeView.zNearViewmodel = leftEyeView.zNear;
+		leftEyeView.zFarViewmodel = leftEyeView.zFar;
+	}
+	// Per eye: halfway in, the eye still in the room is where your body is and must not see it below.
+	m_VR->m_HideOwnModel = leftThrough;
 
 	//std::cout << "dRenderView - Left Start\n";
 	IMatRenderContext* rndrContext = matSystem->GetRenderContext();
 	rndrContext->SetRenderTarget(m_VR->m_LeftEyeTexture);
 	rndrContext->Release();
+	m_CopyNear = leftEyeView.zNear;
 	hkRenderView.fOriginal(ecx, leftEyeView, hudViewSetup, nClearFlags, whatToDraw);
 	
 	// Right eye CViewSetup
@@ -474,12 +482,19 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	// Close to a portal the near clipping plane cuts through its surface, which shows as a flash.
 	if (m_VR->EyeNearPortal(rightEye, rightThrough))
 		rightEyeView.zNear = 1;
-	m_VR->m_HideOwnModel = leftThrough || rightThrough;
+	// The gun's copy is compared with the level's depth, so both have to measure it the same way.
+	if (m_VR->m_EffectsThroughPortal)
+	{
+		rightEyeView.zNearViewmodel = rightEyeView.zNear;
+		rightEyeView.zFarViewmodel = rightEyeView.zFar;
+	}
+	m_VR->m_HideOwnModel = rightThrough;
 
 	//std::cout << "dRenderView - Right Start\n";
 	rndrContext = matSystem->GetRenderContext();
 	rndrContext->SetRenderTarget(m_VR->m_RightEyeTexture);
 	rndrContext->Release();
+	m_CopyNear = rightEyeView.zNear;
 	hkRenderView.fOriginal(ecx, rightEyeView, hudViewSetup, nClearFlags, whatToDraw);
 
 	m_VR->m_HideOwnModel = false;
@@ -774,6 +789,18 @@ void Hooks::initHandGunEffects()
 	hkUpdateControlPoint.enableHook();
 	hkGetAttachment.enableHook();
 
+	// Asked once, by the code that draws the view model, just before it wipes what it knows about the level's depth.
+	// That is where the gun's copy at the other portal is drawn, so walls can hide any part of it.
+	void *viewModelDepth = find("6A FF E8 ? ? ? ? 83 C4 04 80 B8 54 1F 00 00 00 75 2E 8B 88 58 1C 00 00 83 F9 FF 74 20");
+	if (!viewModelDepth || hkViewModelDepth.createHook(viewModelDepth, reinterpret_cast<LPVOID>(&dViewModelDepth)))
+		return;
+	hkViewModelDepth.enableHook();
+
+	// The gun's own lights at the other portal are drawn along with the copy.
+	void *drawEffect = find("55 8B EC 83 EC 64 53 56 8B F1 8B 0D ? ? ? ? FF 15 ? ? ? ? 8A D8 88 5D FF 84 DB 74 1C 8B 0D ? ? ? ? 6A 04 6A 00 68 ? ? ? ? 6A 00 68");
+	if (drawEffect && !hkDrawEffect.createHook(drawEffect, reinterpret_cast<LPVOID>(&dDrawEffect)))
+		hkDrawEffect.enableHook();
+
 	CreateParticle = reinterpret_cast<tCreateParticle>(create);
 	AddControlPoint = reinterpret_cast<tAddControlPoint>(addPoint);
 	SetControlPointEntity = reinterpret_cast<tSetControlPointEntity>(pointEntity);
@@ -873,6 +900,122 @@ void Hooks::UpdateHandGunEffects(void *player, void *weapon)
 
 }
 
+int __fastcall Hooks::dDrawEffect(void *ecx, void *edx, int flags, const void *instance)
+{
+	// ecx is the effect's renderable, 8 bytes into the effect.
+	const void *effect = static_cast<uint8_t *>(ecx) - 8;
+	if (m_VR->m_EffectsThroughPortal && !m_DrawingCopy
+		&& (effect == m_HandEffects[0].mirrored || effect == m_HandEffects[1].mirrored))
+		return 0;	// already drawn by DrawExitCopy
+	return hkDrawEffect.fOriginal(ecx, flags, instance);
+}
+
+// Some of the gun's glows ignore walls on purpose, which suits a gun held in front of you but not its copy out in the
+// level. While that copy is drawn, the game is not allowed to switch the depth test off.
+HRESULT __stdcall Hooks::dSetRenderState(IDirect3DDevice9 *device, D3DRENDERSTATETYPE state, DWORD value)
+{
+	if (m_ForceDepth && state == D3DRS_ZENABLE)
+	{
+		m_WantedZEnable = value;
+		value = D3DZB_TRUE;
+	}
+	else if (m_ForceDepth && state == D3DRS_ZFUNC)
+	{
+		m_WantedZFunc = value;
+		if (value == D3DCMP_ALWAYS)
+			value = D3DCMP_LESSEQUAL;
+	}
+	return hkSetRenderState.fOriginal(device, state, value);
+}
+
+// Returns the device (to be passed on to nothing but Release) or null if it can't be done.
+IDirect3DDevice9 *Hooks::ForceDepthTest(bool force)
+{
+	IDirect3DDevice9 *device = nullptr;
+	if (!m_VR->m_D9LeftEyeSurface || FAILED(m_VR->m_D9LeftEyeSurface->GetDevice(&device)) || !device)
+		return nullptr;
+
+	if (!hkSetRenderState.fOriginal)
+	{
+		// SetRenderState is function 57 of the device.
+		void *setRenderState = (*reinterpret_cast<void ***>(device))[57];
+		if (hkSetRenderState.createHook(setRenderState, reinterpret_cast<LPVOID>(&dSetRenderState)))
+		{
+			device->Release();
+			return nullptr;
+		}
+		hkSetRenderState.enableHook();
+	}
+
+	if (force)
+	{
+		device->GetRenderState(D3DRS_ZENABLE, &m_WantedZEnable);
+		device->GetRenderState(D3DRS_ZFUNC, &m_WantedZFunc);
+		m_ForceDepth = true;
+		device->SetRenderState(D3DRS_ZENABLE, m_WantedZEnable);
+		device->SetRenderState(D3DRS_ZFUNC, m_WantedZFunc);
+	}
+	else
+	{
+		m_ForceDepth = false;
+		device->SetRenderState(D3DRS_ZENABLE, m_WantedZEnable);
+		device->SetRenderState(D3DRS_ZFUNC, m_WantedZFunc);
+	}
+	return device;
+}
+
+int __cdecl Hooks::dViewModelDepth()
+{
+	if (m_VR->m_IsVREnabled && m_VR->m_EffectsThroughPortal && m_GunDrawn)
+		DrawExitCopy();
+	m_GunDrawn = false;
+	return hkViewModelDepth.fOriginal();
+}
+
+// The gun and its lights where they come out, drawn while the level can still be in front of them.
+void Hooks::DrawExitCopy()
+{
+	void *player = m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer());
+	uint8_t *viewModel = player ? static_cast<uint8_t *>(GetViewModel(player, 0)) : nullptr;
+	if (!viewModel)
+		return;
+
+	const uint8_t instance[4] = { 255, 0, 0, 0 };	// fully opaque
+	m_DrawingCopy = true;
+	IDirect3DDevice9 *device = ForceDepthTest(true);
+
+	// An entity's renderable is 4 bytes in; DrawModel is the 10th function of it.
+	void *renderable = viewModel + 4;
+	typedef int(__thiscall *tDrawModel)(void *, int, const void *);
+	(*reinterpret_cast<tDrawModel **>(renderable))[9](renderable, 1, instance);
+
+	// Without the top bit the game only queues an effect for later, and nothing would empty that queue here.
+	const int now = static_cast<int>(0x80000001);
+	if (viewModel == m_HandViewModel && hkDrawEffect.fOriginal)
+	{
+		// The round glows sit in the gun itself. Pull them a couple of units towards you, or the gun would cut them.
+		const Vector toGun = m_VR->m_EffectsPortal * m_VR->GetRightControllerAbsPos() - m_VR->GetViewOrigin(m_VR->m_SetupOrigin);
+		const float distance = std::max(sqrtf(toGun.x * toGun.x + toGun.y * toGun.y + toGun.z * toGun.z), 8.0f);
+		const float pull = std::min(m_CopyNear * 2.0f / (distance * distance), 0.01f);
+		IMatRenderContext *context = m_Game->m_MaterialSystem->GetRenderContext();
+		context->DepthRange(0.0f, 1.0f - pull);
+
+		for (const HandEffect &effect : m_HandEffects)
+		{
+			if (effect.mirrored && HasEffect(viewModel + 0x46C, effect.mirrored))
+				hkDrawEffect.fOriginal(static_cast<uint8_t *>(effect.mirrored) + 8, now, instance);
+		}
+		context->DepthRange(0.0f, 1.0f);
+		context->Release();
+	}
+	if (device)
+	{
+		ForceDepthTest(false)->Release();
+		device->Release();
+	}
+	m_DrawingCopy = false;
+}
+
 void __fastcall Hooks::dUpdateControlPoint(void *ecx, void *edx, void *entry, int point, bool initial)
 {
 	const void *effect = *reinterpret_cast<void **>(static_cast<uint8_t *>(entry) + 0x14);
@@ -951,6 +1094,14 @@ void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *s
 	if (name && IsBadStringPtrA(name, 260))
 		name = nullptr;
 
+	// From DrawExitCopy: only the gun, and only where it comes out.
+	if (m_DrawingCopy)
+	{
+		if (name && strstr(name, "v_portalgun"))
+			DrawThroughPortal(ecx, renderContext, state, info, pCustomBoneToWorld);
+		return;
+	}
+
 	// Looking through a portal with your head, your body is drawn only where you see it directly and really stand.
 	// The copy at your eyes and the ones seen through portals are left out.
 	if (m_VR->m_HideOwnModel)
@@ -975,9 +1126,8 @@ void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *s
 		}
 	}
 
-	// Gun through a portal but head not: draw it a second time where it comes out, with the laser and its lights.
-	if (m_VR->m_EffectsThroughPortal && name && strstr(name, "v_portalgun"))
-		DrawThroughPortal(ecx, renderContext, state, info, pCustomBoneToWorld);
+	if (name && strstr(name, "v_portalgun"))
+		m_GunDrawn = true;
 
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
 }

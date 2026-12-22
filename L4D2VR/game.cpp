@@ -22,6 +22,7 @@ Game::Game()
 
     m_ClientEntityList = (IClientEntityList *)GetInterface("client.dll", "VClientEntityList003");
     m_EngineTrace = (IEngineTrace *)GetInterface("engine.dll", "EngineTraceClient004");
+    m_EngineTraceServer = (IEngineTrace *)GetInterface("engine.dll", "EngineTraceServer004");
     m_EngineClient = (IEngineClient *)GetInterface("engine.dll", "VEngineClient015");
     m_MaterialSystem = (IMaterialSystem *)GetInterface("MaterialSystem.dll", "VMaterialSystem080");
     m_ClientViewRender = (IViewRender *)GetInterface("client.dll", "VEngineRenderView013");
