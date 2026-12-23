@@ -211,7 +211,7 @@ int main()
     // what the host would have to upload after an update(): layers whose picture changed
     auto changedLayers = [&] {
         std::vector<int> v;
-        p.update();
+        for (int frame = 0; frame < 16; ++frame) p.update();     // hidden pictures are drawn a few per frame
         for (int i = 0; i < Panel::kLayerCount; ++i)
         {
             if (p.layer(i).pixels) v.push_back(i);

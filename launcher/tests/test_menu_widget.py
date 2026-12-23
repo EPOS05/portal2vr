@@ -117,21 +117,22 @@ def test_advanced_reset_options_restores_every_option(root):
     """RESET OPTIONS used to touch only the launch options text, so with default text nothing seemed to happen."""
     from types import SimpleNamespace
     from p2vr.settings import Settings
-    from p2vr.ui.window import AdvancedDialog
+    from p2vr.ui.window import AdvancedScreen
 
     s = Settings(launch_options="-foo", launch_mode="steam", check_updates_on_start=False,
                  include_prereleases=False, keep_vr_settings=False)
-    win = SimpleNamespace(root=root, px=lambda v: int(v), scale=1.0,
+    win = SimpleNamespace(root=root, px=lambda v: int(v), scale=1.0, width=720, _draw_header=lambda c, m: 18,
+                          back=lambda: None,
                           core=SimpleNamespace(settings=s, game_dir=None, update_setting=lambda *a: None, busy=False,
                                                latest_release=None, latest_launcher=None,
                                                update_available=lambda: False, launcher_update_available=lambda: False))
-    dlg = AdvancedDialog(win)
+    dlg = AdvancedScreen(win)
     assert dlg.vals == {"steam": True, "check": False, "pre": False, "keep": False}
     dlg.reset()
     d = Settings()
     assert dlg.entry.get() == d.launch_options
     assert dlg.vals == {"steam": False, "check": True, "pre": True, "keep": True}
-    dlg.top.destroy()
+    dlg.destroy()
 
 
 def test_toggle_shows_arrows_only_when_pointed_at(root):

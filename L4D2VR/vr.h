@@ -323,6 +323,7 @@ public:
 	void HideMenuLaser();
 	void PlaceSettingsLayers();
 	void AnimateSettingsPanel();
+	void BeginReturn();
 	bool ControllerRay(vr::ETrackedControllerRole role, float origin[3], float direction[3]);
 	bool TriggerHeld(int hand);
 	void PlayMenuCue();
@@ -379,4 +380,4 @@ public:
 	void WaitForConfigUpdate();
 	Vector Trace(uint32_t* localPlayer);
 	Vector TraceEye(uint32_t* localPlayer, Vector cameraPos, Vector eyePos, QAngle& eyeAngle);
-};
+};

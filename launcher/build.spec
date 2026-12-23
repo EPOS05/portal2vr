@@ -19,11 +19,11 @@ a = Analysis(
         ('../imgs/*.png', 'imgs'),
         ('assets/fonts/*', 'assets/fonts'),     # the game-style font and its licence
     ],
-    hiddenimports=[],
+    hiddenimports=['PIL._tkinter_finder'],     # ImageTk asks for it from C, where the analysis can't see it
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['numpy', 'PIL', 'openvr'],
+    excludes=['numpy', 'openvr'],
     noarchive=False,
     optimize=0,
 )
@@ -72,3 +72,10 @@ for source, name in (('dxvk/LICENSE', 'DXVK.txt'), ('thirdparty/minhook/LICENSE.
                      ('thirdparty/openvr/LICENSE', 'OpenVR.txt'), ('L4D2VR/sdk/LICENSE.txt', 'SourceSDK.txt')):
     # fails the build if a submodule wasn't cloned: better than a release without the licence
     shutil.copy(os.path.join(SPECPATH, '..', *source.split('/')), os.path.join(coll.name, 'licenses', name))
+
+# Pillow is bundled too; its licence comes with the installed package
+from importlib.metadata import distribution
+
+pillow = distribution('pillow')
+licence = next(f for f in pillow.files if f.name == 'LICENSE')
+shutil.copy(str(pillow.locate_file(licence)), os.path.join(coll.name, 'licenses', 'Pillow.txt'))

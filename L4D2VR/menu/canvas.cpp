@@ -87,10 +87,10 @@ void Canvas::resize(int w, int h)
 
 void Canvas::clear(Color c)
 {
-    for (size_t i = 0; i < px_.size(); i += 4)
-    {
-        px_[i] = c.r; px_[i + 1] = c.g; px_[i + 2] = c.b; px_[i + 3] = c.a;
-    }
+    // one pixel, then ever longer copies of what is already filled: much quicker than pixel by pixel
+    px_[0] = c.r; px_[1] = c.g; px_[2] = c.b; px_[3] = c.a;
+    for (size_t done = 4; done < px_.size(); done *= 2)
+        std::memcpy(&px_[done], &px_[0], std::min(done, px_.size() - done));
 }
 
 void Canvas::blend(int x, int y, Color c, float coverage)
@@ -162,12 +162,19 @@ void Canvas::strokeRoundRect(float x, float y, float w, float h, float radius, f
 
 void Canvas::blit(const Canvas& src, int dx, int dy)
 {
-    for (int y = 0; y < src.h_; ++y)
-        for (int x = 0; x < src.w_; ++x)
+    const int x0 = std::max(0, -dx), x1 = std::min(src.w_, w_ - dx);
+    const int y0 = std::max(0, -dy), y1 = std::min(src.h_, h_ - dy);
+    for (int y = y0; y < y1; ++y)
+    {
+        const uint8_t* s = &src.px_[((size_t)y * src.w_ + x0) * 4];
+        uint8_t* d = &px_[((size_t)(y + dy) * w_ + x0 + dx) * 4];
+        for (int x = x0; x < x1; ++x, s += 4, d += 4)
         {
-            const uint8_t* s = &src.px_[((size_t)y * src.w_ + x) * 4];
-            if (s[3]) blend(x + dx, y + dy, Color{ s[0], s[1], s[2], 255 }, s[3] / 255.f);
+            if (!s[3]) continue;
+            if (s[3] == 255 || !d[3]) std::memcpy(d, s, 4);       // nothing to mix: by far the most pixels
+            else blend(x + dx, y + dy, Color{ s[0], s[1], s[2], 255 }, s[3] / 255.f);
         }
+    }
 }
 
 void Canvas::shadeEdges(float x, float y, float w, float h, int depth, int maxAlpha)

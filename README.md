@@ -32,6 +32,9 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 
 <p align="center"><img src="imgs/launcher.png" width="480" alt="The Portal 2 VR Complete launcher"></p>
 
+**ADVANCED** and **REMOVE VR MOD** open inside the same window, with tiles turning between the screens. Press CANCEL or
+Escape to go back.
+
 **The VR menus** take the place of Portal 2's main menu and pause screen. They hang within easy reach in front of you and use
 the game's own menu sounds. Behind the main menu plays the same video as on the flat screen, so it fits the music, and while
 you pause the level stays around you. Going from the main menu to another screen and back, tiles turn over as they do in
@@ -191,7 +194,9 @@ dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
 ```
 launcher/main.py            entry point
 launcher/p2vr/__init__.py   version and the GitHub repository (the one place to change if the repo moves)
-launcher/p2vr/ui/window.py  the window (plain Tk, drawn on a canvas in the game's menu style)
+launcher/p2vr/ui/window.py  the window and its screens (plain Tk, drawn on a canvas in the game's menu style)
+launcher/p2vr/ui/tiles.py   the tile turn between those screens (the same as the VR menu's)
+launcher/p2vr/ui/raster.py  draws a picture of the window for the tiles to turn
 launcher/p2vr/core.py       UI-independent controller (state, tasks, launching)
 launcher/p2vr/installer.py  install / repair / uninstall / switch on+off
 launcher/p2vr/updater.py    GitHub release download, verification, staging
@@ -229,10 +234,10 @@ If the game is crashing, try:
 2. Open `l4d2vr.sln`, set the configuration to **x86** Debug or Release.
 3. Build -> Build Solution. The post-build step copies `d3d9.dll` to `modfiles\bin\`.
 
-**Launcher** (Python 3.9+; running it needs nothing but the standard library)
+**Launcher** (Python 3.9+; `pip install -r requirements.txt` for Pillow, which draws the tile turn)
 ```
 cd launcher
-pip install -r requirements.txt   # pytest + pyinstaller, only for tests and building the launcher
+pip install -r requirements.txt   # Pillow, plus pytest + pyinstaller for tests and building
 python main.py                    # run it
 python -m pytest tests            # installer, switch on/off, launching, updater, Steam detection, menu widget
 pyinstaller build.spec            # dist/portal2_vr_complete/ (a folder, zip it for the release; UPX is off on purpose: antivirus)

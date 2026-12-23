@@ -18,7 +18,8 @@ paths listed (or in the upstream repository for submodules).
 | [stb_truetype](https://github.com/nothings/stb) (Sean Barrett) | font rasterizer of the in-game panel | MIT or public domain | `L4D2VR/menu/stb_truetype.h` |
 | [Barlow Condensed and Semi Condensed](https://github.com/jpt/barlow) (The Barlow Project Authors) | font of the in-game panel (subset embedded) and of the launcher | SIL Open Font License 1.1 | `L4D2VR/menu/LICENSE-Barlow-OFL.txt`, `launcher/assets/fonts/LICENSE-Barlow-OFL.txt` |
 
-The launcher is built with Python and Tk (PSF License) and packaged with PyInstaller (GPL v2+ with a bootloader
+The launcher is built with Python and Tk (PSF License), uses [Pillow](https://github.com/python-pillow/Pillow)
+(MIT-CMU License) for the turn between its screens, and is packaged with PyInstaller (GPL v2+ with a bootloader
 exception that allows distributing the resulting executables under any license).
 
 The launcher (`launcher/`) is Copyright (C) 2026 EPOS05, licensed under the GNU GPL v3. Release downloads carry the

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include "chapter_art.h"
 #include <map>
 #include <memory>
@@ -848,6 +849,43 @@ void SettingsPanel::drawHotBtnLayer(int which)
 }
 
 // The panel on the right. index 0..kMaxRows-1: about that row; kMaxRows: shown when nothing is pointed at.
+// The pictures of the side panel. Every page change draws all of its help panels in one frame, so reading them from
+// disk each time (the chapter pictures mean walking the whole of pak01) stalled the game. Each is read once.
+namespace {
+
+const Picture* chapterPicture(int chapter)
+{
+    static std::map<int, Picture> cache;                 // an empty picture: there is none
+    auto found = cache.find(chapter);
+    if (found == cache.end())
+    {
+        Picture p;
+        if (!loadChapterArt("portal2", chapter, p)) p = Picture();
+        found = cache.emplace(chapter, std::move(p)).first;
+    }
+    return found->second.width > 0 ? &found->second : nullptr;
+}
+
+// A save's screenshot is read again when the game has written it anew (quicksaves reuse their names).
+const Picture* savePicture(const std::string& path)
+{
+    if (path.empty()) return nullptr;
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(path, ec);
+    if (ec) return nullptr;
+    static std::map<std::string, std::pair<std::filesystem::file_time_type, Picture>> cache;
+    auto found = cache.find(path);
+    if (found == cache.end() || found->second.first != written)
+    {
+        Picture p;
+        if (!loadTga(path, p)) return nullptr;           // perhaps half written: try again next time
+        found = cache.insert_or_assign(path, std::make_pair(written, std::move(p))).first;
+    }
+    return &found->second.second;
+}
+
+} // namespace
+
 void SettingsPanel::drawHintLayer(int index)
 {
     Layer& l = layers_[kLayerHint0 + index];
@@ -859,12 +897,15 @@ void SettingsPanel::drawHintLayer(int index)
 
     // Load game and New game show the save's screenshot, like Portal 2 does (the first one until you point)
     const int shown = row ? index : 0;
-    Picture shot;
-    const bool pictured = (screen_ == Screen::Load || screen_ == Screen::NewGame) && shown < (int)items.size()
-        && (screen_ == Screen::NewGame
-                ? loadChapterArt("portal2", items[shown].chapter, shot) || loadTga(items[shown].picture, shot)
-                : loadTga(items[shown].picture, shot) || loadChapterArt("portal2", items[shown].chapter, shot));
-    if (pictured) c.picture(shot.rgba.data(), shot.width, shot.height, 28, 24, kSideWidth - 56, 216);
+    const Picture* art = nullptr;
+    if ((screen_ == Screen::Load || screen_ == Screen::NewGame) && shown < (int)items.size())
+    {
+        const bool chapterFirst = screen_ == Screen::NewGame;
+        art = chapterFirst ? chapterPicture(items[shown].chapter) : savePicture(items[shown].picture);
+        if (!art) art = chapterFirst ? savePicture(items[shown].picture) : chapterPicture(items[shown].chapter);
+    }
+    const bool pictured = art != nullptr;
+    if (pictured) c.picture(art->rgba.data(), art->width, art->height, 28, 24, kSideWidth - 56, 216);
 
     float y = pictured ? 288.f : 48.f;
     // word wrap
@@ -910,7 +951,7 @@ void SettingsPanel::drawHintLayer(int index)
     commit(l);
 }
 
-// The screen you came from, drawn at half size and darkened.
+// The screen you came from, drawn at half size (the host dims it).
 void SettingsPanel::drawPreviousLayer()
 {
     const Screen screen = screen_;
@@ -943,7 +984,7 @@ void SettingsPanel::drawPreviousLayer()
                 for (int ch = 0; ch < 4; ++ch) sum[ch] += p[ch];
             }
             if (sum[3])
-                l.canvas.set(x, y, rgb(sum[0] * 3 / 20, sum[1] * 3 / 20, sum[2] * 3 / 20, sum[3] / 4));
+                l.canvas.set(x, y, rgb(sum[0] / 4, sum[1] / 4, sum[2] / 4, sum[3] / 4));
         }
     commit(l);
 }
@@ -1082,10 +1123,10 @@ bool SettingsPanel::update()
     const bool help = screen_ != Screen::Main && screen_ != Screen::Home && !asking();     // those explain themselves
     if (hintsDirty_ && help)
     {
-        for (int i = 0; i < n; ++i) drawHintLayer(i);
-        drawHintLayer(kMaxRows);
+        hintsPending_ = ((1u << n) - 1u) | (1u << kMaxRows);
         hintsDirty_ = false;
     }
+    if (!help) hintsPending_ = 0;
     if (previousDirty_ && !history_.empty()) { drawPreviousLayer(); previousDirty_ = false; }
     // Holding + or - changes a value many times a second. Two things keep that from flooding SteamVR with pictures:
     //  - the idle copy of the row under the pointer is covered by the pointed-at one anyway, so it is only redrawn
@@ -1093,6 +1134,19 @@ bool SettingsPanel::update()
     //  - while an arrow repeats, the pointed-at row is redrawn a few times a second, and once more when it is let go.
     const bool repeating = pressed_ >= 0 && pressed_ == hover_ && now_ - pressedAt_ > 0.45;
     const int hot = hotRow();
+
+    // Drawing every picture of a new page in one go held the game up long enough to hear it. What is on screen is
+    // drawn at once; the pictures that only show when pointed at follow, a couple per frame.
+    int spare = 2;
+    const int shownHint = hot < 0 ? kMaxRows : hot;
+    for (int i = 0; i <= kMaxRows; ++i)
+    {
+        const unsigned bit = 1u << i;
+        if (!(hintsPending_ & bit)) continue;
+        if (i != shownHint && spare-- <= 0) continue;
+        drawHintLayer(i);
+        hintsPending_ &= ~bit;
+    }
     for (int i = 0; i < n; ++i)
     {
         const unsigned bit = 1u << i;
@@ -1100,6 +1154,7 @@ bool SettingsPanel::update()
         if (hotRowsDirty_ & bit)
         {
             if (repeating && i == hot && now_ - lastHotDraw_[i] < 0.25) continue;
+            if (i != hot && spare-- <= 0) continue;
             drawHotRowLayer(i);
             lastHotDraw_[i] = now_;
             hotRowsDirty_ &= ~bit;

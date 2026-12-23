@@ -4,7 +4,7 @@
 
 Everything you see in the top part (header, title tab, option rows, grey buttons) is painted on one Tk canvas,
 so it can have what plain Tk widgets can't: the faint grid, the shaded panel edges, the dark bar under the row you
-point at, and the little arrows next to a value. Plain Tk only, no extra packages.
+point at, and the little arrows next to a value. Plain Tk; only the turn between screens (tiles.py) uses Pillow.
 
 All logic lives in LauncherCore; this file only shows its state and forwards clicks.
 """
@@ -26,6 +26,13 @@ from ..installer import ModState
 from ..procs import open_folder, open_url
 from ..settings import DEFAULT_LAUNCH_OPTIONS, Settings
 from ..updater import LAUNCHER_TAG_PREFIX
+from .tiles import TileWipe
+
+try:
+    from PIL import Image, ImageTk
+    from . import raster
+except ImportError:                 # no Pillow: Tk draws the text, and screens change without a turn
+    raster = None
 
 # ------------------------------------------------------------------ the game's look
 BG = "#14181d"            # behind everything, like the dark scene behind the game's menus
@@ -133,11 +140,34 @@ def plate_ppm(w: int, h: int, tab_w: int, tab_h: int, depth: float, grid: int) -
 _PLATES: Dict[Tuple[int, int, int, int, int, int], bytes] = {}      # shared by every window and dialog
 
 
+def info_icon_ppm(size: int, under: str = "#d9dadb") -> bytes:
+    """The blue "i" badge of the game's question dialogs, with smooth edges (Tk draws ovals jagged)."""
+    def rgb(c: str) -> Tuple[int, int, int]:
+        return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+    plate, rim, disc, ink = rgb(under), rgb("#cfeaf5"), rgb("#86bfdc"), rgb("#14181d")
+
+    def sample(x: float, y: float) -> Tuple[int, int, int]:          # x, y in 0..1
+        r = math.hypot(x - 0.5, y - 0.5)
+        if r > 0.5:
+            return plate
+        if math.hypot(x - 0.5, y - 0.25) <= 0.085 or (0.425 <= x <= 0.575 and 0.40 <= y <= 0.81):
+            return ink
+        return rim if r > 0.46 else disc
+
+    out = bytearray(b"P6 %d %d 255\n" % (size, size))
+    for y in range(size):
+        for x in range(size):
+            hits = [sample((x + i / 4 + 0.125) / size, (y + j / 4 + 0.125) / size) for i in range(4) for j in range(4)]
+            out += bytes(sum(h[k] for h in hits) // len(hits) for k in range(3))
+    return bytes(out)
+
+
 # ------------------------------------------------------------------ the menu canvas
 @dataclass
 class MenuRow:
     label: str
-    kind: str = "info"                 # info | toggle | play | entry
+    kind: str = "info"                 # info | toggle | play | entry | message
     value: str = ""
     dot: Optional[str] = None          # coloured square before the value (status)
     on: Optional[bool] = None          # toggle: current value, None = not available
@@ -156,7 +186,92 @@ class MenuButton:
     primary: bool = False
 
 
-class GameMenu(tk.Canvas):
+class PictureCanvas(tk.Canvas):
+    """A canvas that shows its text as pictures (see raster.text_picture)."""
+
+    def __init__(self, parent: tk.Misc, **options) -> None:
+        super().__init__(parent, **options)
+        self.pictures: Dict[str, object] = {}       # Tk picture name -> what it was made from, for raster.py
+        self._texts: Dict[tuple, tuple] = {}
+
+    def create_text(self, x, y, text="", font=None, fill="black", anchor="center", width=0, tags=()):
+        if raster is None or not text:
+            return super().create_text(x, y, text=text, font=font, fill=fill, anchor=anchor, width=width, tags=tags)
+        key = (text, str(font), fill, int(width))
+        if key not in self._texts:
+            img, wide, high = raster.text_picture(self, text, font, fill, int(width))
+            photo = ImageTk.PhotoImage(img, master=self)
+            self.pictures[str(photo)] = img
+            self._texts[key] = (photo, wide, high)
+        photo, wide, high = self._texts[key]
+        left = x if "w" in anchor else x - wide if anchor.endswith("e") else x - wide // 2
+        top = y if anchor.startswith("n") else y - high if anchor.startswith("s") else y - high // 2
+        return self.create_image(left - raster.PAD, top - raster.PAD, image=photo, anchor="nw", tags=tags)
+
+
+class Caption(PictureCanvas):
+    """A few lines of left-aligned text on the background, in place of a Label."""
+
+    def __init__(self, parent: tk.Misc, width: int, text: str, spec, fill: str, lines: int = 0) -> None:
+        super().__init__(parent, width=width, height=1, bg=BG, highlightthickness=0, bd=0)
+        self.wrap, self.spec, self.fill, self.lines = width, spec, fill, lines
+        self.text: Optional[str] = None
+        self.show(text)
+
+    def show(self, text: str) -> None:
+        if text == self.text:
+            return
+        self.text = text
+        self.delete("all")
+        item = self.create_text(0, 0, text=text, font=self.spec, fill=self.fill, anchor="nw", width=self.wrap)
+        if self.lines:                              # a fixed height, so nothing below jumps around
+            height = self.lines * tkfont.Font(self, font=self.spec).metrics("linespace") + 4
+        else:
+            box = self.bbox(item)
+            height = box[3] - (raster.PAD if raster else 0) if box else 1
+        self.configure(height=height)
+
+
+class LogView(PictureCanvas):
+    """The last few log lines. A right click copies the whole log."""
+
+    ROWS = 5
+
+    def __init__(self, parent: tk.Misc, width: int, spec) -> None:
+        super().__init__(parent, width=width, height=1, bg=BG, highlightthickness=0, bd=0)
+        self.wrap, self.spec = width, spec
+        self.font = tkfont.Font(self, font=spec)
+        self.line = self.font.metrics("linespace")
+        self.configure(height=self.ROWS * self.line)
+        self.plain = ""
+        self.bind("<Button-3>", lambda e: self.copy())
+
+    def copy(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.plain)
+
+    def show(self, lines: List[Tuple[str, str]]) -> None:
+        """(text, colour), oldest first."""
+        self.plain = "\n".join(text for text, _ in lines)
+        rows: List[Tuple[str, str]] = []
+        for text, colour in lines[-self.ROWS:]:
+            part = ""
+            for word in text.split(" "):
+                longer = f"{part} {word}" if part else word
+                if part and self.font.measure(longer) > self.wrap:
+                    rows.append((part, colour))
+                    part = word
+                else:
+                    part = longer
+            rows.append((part, colour))
+        self.delete("all")
+        self._texts.clear()
+        self.pictures.clear()
+        for i, (text, colour) in enumerate(rows[-self.ROWS:]):
+            self.create_text(0, i * self.line, text=text, font=self.spec, fill=colour, anchor="nw")
+
+
+class GameMenu(PictureCanvas):
     """Header + title tab + option rows + grey buttons, all painted like Portal 2's own menu.
 
     Two rules keep it calm and clickable:
@@ -188,10 +303,12 @@ class GameMenu(tk.Canvas):
         self._down: Optional[Tuple] = None
         self._struct: object = None
         self._plates: Dict[Tuple[int, int, int, int], tk.PhotoImage] = {}
+        self._icon: Optional[tk.PhotoImage] = None
         self._rsig: List[object] = []
         self._bsig: Dict[Tuple, object] = {}
-        self._placed: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
         self._height = 0
+        self.plate_box: Tuple[int, int, int, int] = (0, 0, 0, 0)      # where the plate (with its tab) is
+        self.dialog_box: Tuple[int, int, int, int] = (0, 0, 0, 0)     # the plate and the buttons under it
 
         px = self.px
         self.f_row = tkfont.Font(family=FONT, size=-px(25))
@@ -269,6 +386,7 @@ class GameMenu(tk.Canvas):
             if spec not in _PLATES:
                 _PLATES[spec] = plate_ppm(*spec)
             self._plates[key] = tk.PhotoImage(master=self, data=_PLATES[spec], format="PPM")
+        self.pictures[str(self._plates[key])] = _PLATES[key + (self.px(80), self.px(90))]
         self.create_image(x0, y0, image=self._plates[key], anchor="nw")
 
     def _arrow(self, cx: int, cy: int, right: bool, color: str, tag: str) -> None:
@@ -325,6 +443,20 @@ class GameMenu(tk.Canvas):
         right = x1 - pad - px(4)
         hot = self._cmd(key) is not None and self._hot == key
 
+        if r.kind == "message":
+            size = px(62)
+            if self._icon is None:
+                self._icon = tk.PhotoImage(master=self, data=info_icon_ppm(size), format="PPM")
+                for iy in range(size):                  # see-through around the badge, so the plate's shading shows
+                    for ix in range(size):
+                        if math.hypot(ix + 0.5 - size / 2, iy + 0.5 - size / 2) > size / 2:
+                            self._icon.transparency_set(ix, iy, True)
+            self.create_image(x0 + pad, cy, image=self._icon, anchor="w", tags=tag)
+            left = x0 + pad + size + px(24)
+            self.create_text(left, cy, text=r.label, font=self.f_row, fill="#77797c", anchor="w",
+                             width=x1 - pad - left, tags=tag)
+            return
+
         if r.kind == "play":
             if not r.enabled:
                 bg, fg = "#b9bbbd", "#7c8084"            # greyed out, like the small buttons
@@ -352,6 +484,8 @@ class GameMenu(tk.Canvas):
             room = (x1 - pad) - (x0 + pad + self.f_row.measure(r.label) + px(28))
             self.create_text(x1 - pad, ry + px(18), text=self.fit(r.sub, self.f_small, max(px(40), room)), font=self.f_small,
                              fill=INK_DIM, anchor="e", tags=tag)
+            if r.widget is not None:
+                self._paint_field(i)
             return
 
         value_right = self._value_right.get(i, right)
@@ -388,10 +522,28 @@ class GameMenu(tk.Canvas):
         for j in range(len(r.buttons)):
             self._paint_button(("rowbtn", i, j))
 
+    # ------------------------------------------------------------ the text field
+    def _field_box(self, i: int) -> Tuple[int, int, int, int]:
+        ry = self._geo[i][0]
+        return (self._x0 + self._pad, ry + self.px(38), self._x1 - self._pad, ry + self.px(78))
+
+    def _paint_field(self, i: int) -> None:
+        """The border of the text box, with the real entry inside it from the start. Tk clips what is typed."""
+        x0, y0, x1, y1 = self._field_box(i)
+        tag = self._tag(("row", i))
+        self.create_rectangle(x0, y0, x1, y1, fill="#ffffff", outline="", tags=tag)
+        self.create_rectangle(x0, y0, x1 - 1, y1 - 1, outline="#b9bbbd", width=1, fill="", tags=tag)
+        inset = self.px(3)
+        self.rows[i].widget.place(x=x0 + inset, y=y0 + inset, width=x1 - x0 - 2 * inset, height=y1 - y0 - 2 * inset)
+
     def _draw(self) -> None:
         """Lays everything out and paints it. Only needed when the set of rows / buttons changes."""
         px = self.px
         self.delete("all")
+        self._texts.clear()
+        self.pictures.clear()
+        self._plates.clear()
+        self._icon = None
         self._hits, self._geo, self._bspec, self._value_right = [], {}, {}, {}
         margin, pad = px(34), px(18)
 
@@ -406,26 +558,24 @@ class GameMenu(tk.Canvas):
         panel_y0 = y + tab_h
         self._x0, self._x1, self._pad = x0, x1, pad
 
-        heights = [px(96) if r.kind == "entry" else px(70) if r.kind == "play" else px(50) for r in self.rows]
+        heights = [self._message_height(r.label, x1 - x0 - 2 * pad - px(86)) if r.kind == "message" else
+                   px(96) if r.kind == "entry" else px(70) if r.kind == "play" else px(50) for r in self.rows]
         panel_y1 = panel_y0 + sum(heights) + px(20)
 
+        self.plate_box = (x0, y, x1, panel_y1)
         self._panel(x0, y, x1, panel_y1, min(tab_w, x1 - x0), tab_h)
         self.create_text(x0 + px(20), y + tab_h // 2 + px(3), text=self.title, font=self.f_title, fill=INK, anchor="w")
 
-        # geometry of rows and their buttons (and where the entry widgets go)
-        wanted: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
+        # geometry of rows and their buttons
         ry = panel_y0 + px(10)
         for i, r in enumerate(self.rows):
             h = heights[i]
             cy = ry + h // 2
             right = x1 - pad - px(4)
             self._geo[i] = (ry, h)
-            if r.kind != "info":
+            if r.kind not in ("info", "message", "entry"):
                 self._hits.append((("row", i), (x0, ry, x1, ry + h)))
-            if r.kind == "entry":
-                if r.widget is not None:
-                    wanted[r.widget] = (x0 + pad, ry + px(38), x1 - x0 - 2 * pad, px(40))
-            elif r.kind != "play":
+            if r.kind not in ("entry", "play"):
                 bx = right
                 for j in range(len(r.buttons) - 1, -1, -1):
                     bw = self.f_btn.measure(r.buttons[j][0]) + px(40)
@@ -459,18 +609,17 @@ class GameMenu(tk.Canvas):
         for key in [k for k in self._bspec if k[0] == "btn"]:
             self._paint_button(key)
 
-        # entry widgets: only touch them when they really have to move (re-placing one makes it flash)
-        for w in [w for w in self._placed if w not in wanted]:
-            w.place_forget()
-            del self._placed[w]
-        for w, g in wanted.items():
-            if self._placed.get(w) != g:
-                w.place(x=g[0], y=g[1], width=g[2], height=g[3])
-                self._placed[w] = g
+        self.dialog_box = (x0, self.plate_box[1], x1, by)       # plate and buttons: what turns as one
 
         if by + px(2) != self._height:
             self._height = by + px(2)
             self.configure(height=self._height)
+
+    def _message_height(self, text: str, width: int) -> int:
+        probe = self.create_text(0, 0, text=text, font=self.f_row, width=width, anchor="nw")
+        x0, y0, x1, y1 = self.bbox(probe)
+        self.delete(probe)
+        return max(self.px(200), y1 - y0 + self.px(90))        # roomy, like the game's dialogs
 
     # ------------------------------------------------------------ pointer
     def _at(self, x: int, y: int) -> Optional[Tuple]:
@@ -509,7 +658,7 @@ class GameMenu(tk.Canvas):
 
     def _truncated(self, i: int) -> bool:
         r = self.rows[i]
-        return r.kind not in ("toggle", "entry", "play") and self.f_row.measure(r.value) > self._value_room(i)
+        return r.kind not in ("toggle", "entry", "play", "message") and self.f_row.measure(r.value) > self._value_room(i)
 
     def _set_marquee_row(self, i: Optional[int]) -> None:
         if i == self._mq_row:
@@ -579,7 +728,11 @@ class LauncherWindow:
         self._mod_acts: List[Tuple[str, str]] = []
         self._versions: Tuple[Tuple[str, str, str, str], ...] = ()
         self._removable = False
+        self.screen: Optional[tk.Frame] = None          # Advanced / Remove, shown over the status screen
+        self._screen_open = False                       # also true while the tiles are still turning
+        self.wipe = TileWipe(self.root, self.scale)
         self._build()
+        self.root.bind("<Escape>", lambda e: self.back())
         self._center()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -596,23 +749,19 @@ class LauncherWindow:
         self.menu = GameMenu(root, self.width, self.scale, "STATUS", header=self._draw_header)
         self.menu.pack(fill="x")
 
-        self.hint = tk.Label(root, text="", bg=BG, fg=TEXT, font=(FONT, -px(19)), wraplength=self.width - 2 * self.pad,
-                             justify="left", anchor="w", height=2)
-        self.hint.pack(fill="x", padx=self.pad, pady=(px(4), 0))
+        inner = self.width - 2 * self.pad
+        self.hint = Caption(root, inner, "", (FONT, -px(19)), TEXT, lines=2)
+        self.hint.pack(padx=self.pad, pady=(px(4), 0), anchor="w")
 
         self.bar = tk.Canvas(root, height=px(4), bg=BG, highlightthickness=0)
         self.bar.pack(fill="x", padx=self.pad, pady=(px(8), 0))
 
-        tk.Label(root, text="VR SETTINGS ARE IN THE GAME", bg=BG, fg=TEXT, font=(FONT, -px(18), "bold")).pack(anchor="w", padx=self.pad, pady=(px(20), 0))
-        tk.Label(root, text="Open the pause menu (or the main menu) in VR and choose VR settings.",
-                 bg=BG, fg=MUTED, font=(FONT, -px(17)), wraplength=self.width - 2 * self.pad, justify="left",
-                 anchor="w").pack(fill="x", padx=self.pad, pady=(px(2), 0))
+        Caption(root, inner, "VR SETTINGS ARE IN THE GAME", (FONT, -px(18), "bold"), TEXT).pack(anchor="w", padx=self.pad, pady=(px(20), 0))
+        Caption(root, inner, "Open the pause menu (or the main menu) in VR and choose VR settings.",
+                (FONT, -px(17)), MUTED).pack(anchor="w", padx=self.pad, pady=(px(2), 0))
 
-        self.log = tk.Text(root, height=5, bg=BG, fg=MUTED, relief="flat", font=("Consolas" if os.name == "nt" else "DejaVu Sans Mono", -px(12)),
-                           highlightthickness=0, wrap="word", state="disabled", cursor="arrow", padx=0, pady=0)
-        self.log.pack(fill="x", padx=self.pad, pady=(px(14), px(22)))
-        for tag, color in (("ok", "#5fd394"), ("warn", "#f0b84a"), ("error", "#ff7a6e"), ("info", MUTED)):
-            self.log.tag_configure(tag, foreground=color)
+        self.log = LogView(root, inner, ("Consolas" if os.name == "nt" else "DejaVu Sans Mono", -px(12)))
+        self.log.pack(anchor="w", padx=self.pad, pady=(px(14), px(22)))
 
         self.refresh()
         root.update_idletasks()
@@ -627,6 +776,8 @@ class LauncherWindow:
                 # pre-scaled copies: Tk can only shrink by dropping pixels, which leaves jagged edges
                 size = min((76, 95, 114, 133, 152), key=lambda n: abs(n - px(76)))
                 self._logo = tk.PhotoImage(file=str(paths.resource("imgs", f"logo-{size}.png")))
+                self._logo_file = str(paths.resource("imgs", f"logo-{size}.png"))
+            c.pictures[str(self._logo)] = self._logo_file
             c.create_image(x, top, image=self._logo, anchor="nw")
             x += self._logo.width() + px(18)
         except Exception:
@@ -715,16 +866,55 @@ class LauncherWindow:
         self.core.switch(want_on)
 
     def on_uninstall(self) -> None:
-        keep = self.core.settings.keep_vr_settings
-        lines = ["This puts Portal 2 back the way it was before the mod.",
-                 "Your VR settings are kept and come back if you install again." if keep
-                 else "Your VR settings are deleted too (see Advanced to change this).",
-                 "To just play without VR, switch the VR mod off instead."]
-        if ConfirmDialog(self, "REMOVE VR MOD", lines, "REMOVE").ask():
-            self.core.uninstall(keep)
+        if not self._screen_open:
+            self.show_screen(lambda: RemoveScreen(self))
 
     def open_advanced(self) -> None:
-        AdvancedDialog(self)
+        if not self._screen_open:
+            self.show_screen(lambda: AdvancedScreen(self))
+
+    # ------------------------------------------------------------------ screens
+    def show_screen(self, make: Callable[[], tk.Frame]) -> None:
+        """Turn the tiles over to another screen in this same window."""
+        self._screen_open = True
+
+        def swap() -> None:
+            self.screen = make()
+            self.screen.place(x=0, y=0, relwidth=1, relheight=1)
+            self.wipe.cover()                            # it must not be seen before the tiles bring it
+            self.screen.focus_set()
+            self.screen.update_idletasks()
+            need, have = self.screen.winfo_reqheight(), self.root.winfo_height()
+            if need > have > 1:                          # a wider fallback font can make a screen taller
+                self.root.geometry(f"{self.width}x{need}")
+
+        self.wipe.start(swap, plate=self._screen_plate, origin=self._tile_origin())
+
+    def back(self) -> None:
+        """Back to the status screen."""
+        if not self._screen_open:
+            return
+        self.wipe.finish()                              # a screen still turning in has to exist before it can leave
+        self._screen_open = False
+
+        def swap() -> None:
+            if self.screen is not None:
+                self.screen.destroy()
+                self.screen = None
+            self.root.geometry("")                       # back to the size the status screen asks for
+            self.root.focus_set()
+
+        self.wipe.start(swap, back=True, plate=self._screen_plate, origin=self._tile_origin())
+
+    def _screen_plate(self) -> Optional[Tuple[int, int, int, int]]:
+        """What turns as one dialog: the plates and grey buttons of both screens."""
+        if self.screen is None:
+            return None
+        boxes = [self.menu.dialog_box, self.screen.menu.dialog_box]
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def _tile_origin(self) -> Tuple[int, int]:
+        return self.menu.plate_box[0], self.menu.plate_box[1]
 
     def update_found(self) -> bool:
         c = self.core
@@ -826,8 +1016,7 @@ class LauncherWindow:
                 text = "A different mod version is installed. Press REMOVE VR MOD, then install again."
             elif st.state == ModState.NOT_INSTALLED:
                 text = "Install the VR mod to play in VR."
-        if self.hint.cget("text") != text:
-            self.hint.configure(text=text)
+        self.hint.show(text)
 
     def _draw_bar(self, busy: bool) -> None:
         w = self.bar.winfo_width()
@@ -854,13 +1043,9 @@ class LauncherWindow:
         self._log_seen = core.log_version
         with core._lock:
             lines = list(core.log_lines)[-60:]
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        for line in lines:
-            stamp = time.strftime("%H:%M", time.localtime(line.ts))
-            self.log.insert("end", f"{stamp}  {line.text}\n", line.level if line.level in ("ok", "warn", "error") else "info")
-        self.log.configure(state="disabled")
-        self.log.see("end")
+        colours = {"ok": "#5fd394", "warn": "#f0b84a", "error": "#ff7a6e"}
+        self.log.show([(f"{time.strftime('%H:%M', time.localtime(line.ts))}  {line.text}", colours.get(line.level, MUTED))
+                       for line in lines])
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:
@@ -878,7 +1063,8 @@ class LauncherWindow:
                 if core.manual_update_page and not core.busy:
                     open_url(core.manual_update_page)
                     core.manual_update_page = None
-                self.refresh()
+                if not self.wipe.busy:                  # redrawing underneath would make the tiles stutter
+                    self.refresh()
                 if announce and not core.busy:          # the check on start just finished: once only
                     announce = False
                     if self.update_found() and not core.procs.get("portal2"):
@@ -888,36 +1074,33 @@ class LauncherWindow:
             self.root.after(POLL_MS if not core.busy else 60, tick)
 
         self.root.after(50, tick)
+        self.root.after(400, self._prepare_screens)
         self.root.mainloop()
 
+    def _prepare_screens(self) -> None:
+        """Work out the other screens' plates now, so the first turn doesn't have to wait for them."""
+        for screen in (AdvancedScreen, RemoveScreen):
+            screen(self).destroy()
 
-class AdvancedDialog:
-    """Launch options and a few switches that almost nobody needs - same menu look as the main window."""
+
+class AdvancedScreen(tk.Frame):
+    """Launch options and a few switches that almost nobody needs - same menu look as the status screen."""
 
     def __init__(self, win: LauncherWindow) -> None:
+        super().__init__(win.root, bg=BG)
         self.win, self.core = win, win.core
-        top = self.top = tk.Toplevel(win.root)
-        top.title("Advanced")
-        top.configure(bg=BG)
-        top.resizable(False, False)
-        top.transient(win.root)
         s = self.core.settings
         px = win.px
 
         self.vals: Dict[str, bool] = {"steam": s.launch_mode == "steam", "check": s.check_updates_on_start,
                                       "pre": s.include_prereleases, "keep": s.keep_vr_settings}
-        self.menu = GameMenu(top, px(760), win.scale, "ADVANCED", header=lambda c, m: px(18))
+        self.menu = GameMenu(self, win.width, win.scale, "ADVANCED", header=win._draw_header)
         self.menu.pack()
         self.entry = tk.Entry(self.menu, bg="#ffffff", fg=INK, insertbackground=INK, relief="flat", font=(FONT, -px(21)),
-                              highlightthickness=1, highlightbackground="#b9bbbd", highlightcolor=TEAL)
+                              highlightthickness=1, highlightbackground="#ffffff", highlightcolor=TEAL)
         self.entry.insert(0, s.launch_options)
         self._checked = False       # CHECK UPDATES was pressed: the button shows the result
         self._render()
-
-        top.update_idletasks()
-        x = win.root.winfo_rootx() + (win.root.winfo_width() - top.winfo_reqwidth()) // 2
-        top.geometry(f"+{max(0, x)}+{win.root.winfo_rooty() + 40}")
-        top.grab_set()
 
     def _toggle(self, key: str, label: str) -> MenuRow:
         return MenuRow(label, kind="toggle", on=self.vals[key], click=lambda: self._flip(key))
@@ -933,7 +1116,7 @@ class AdvancedDialog:
                                                 ("LOGS", lambda: open_folder(paths.data_dir()), True)]))
         rows.append(MenuRow("Project", buttons=[(self._check_text(), self.check, not core.busy),
                                                 ("GITHUB", lambda: open_url(GITHUB_URL), True)]))
-        buttons = [[MenuButton("SAVE", self.save, primary=True), MenuButton("CANCEL", self.top.destroy),
+        buttons = [[MenuButton("SAVE", self.save, primary=True), MenuButton("CANCEL", self.win.back),
                     MenuButton("RESET OPTIONS", self.reset)]]
         self.menu.set(rows, buttons)
 
@@ -957,17 +1140,19 @@ class AdvancedDialog:
         self._wait_for_check()
 
     def _wait_for_check(self) -> None:
-        """Show the result once the background check is done (the dialog only redraws when told to)."""
+        """Show the result once the background check is done (this screen only redraws when told to)."""
         try:
+            if not self.winfo_exists():
+                return
             if self.core.busy:
-                self.top.after(300, self._wait_for_check)
+                self.after(300, self._wait_for_check)
             else:
                 self._render()
                 if self.win.update_found() and not self._unsaved():
-                    self.top.destroy()                 # this dialog covers the update button
+                    self.win.back()                    # the update button is on the status screen
                     self.win.bring_to_front()
         except tk.TclError:
-            pass          # dialog was closed meanwhile
+            pass          # the screen was left meanwhile
 
     def _unsaved(self) -> bool:
         s = self.core.settings
@@ -980,7 +1165,7 @@ class AdvancedDialog:
             open_folder(self.core.game_dir)
 
     def reset(self) -> None:
-        """Put every option in this dialog (not only the launch options) back to its default. SAVE keeps it."""
+        """Put every option on this screen (not only the launch options) back to its default. SAVE keeps it."""
         d = Settings()
         self.entry.delete(0, "end")
         self.entry.insert(0, d.launch_options)
@@ -995,34 +1180,26 @@ class AdvancedDialog:
         c.update_setting("check_updates_on_start", bool(self.vals["check"]))
         c.update_setting("include_prereleases", bool(self.vals["pre"]))
         c.update_setting("keep_vr_settings", bool(self.vals["keep"]))
-        self.top.destroy()
+        self.win.back()
 
 
-class ConfirmDialog:
-    """A yes / no question in the game's menu look (instead of the plain Windows message box)."""
+class RemoveScreen(tk.Frame):
+    """"Are you sure?" the way the game asks it: title tab, info badge, grey text, two small buttons underneath."""
 
-    def __init__(self, win: LauncherWindow, title: str, lines: List[str], ok_text: str) -> None:
-        self.win, self.result = win, False
-        top = self.top = tk.Toplevel(win.root)
-        top.title(title.title())
-        top.configure(bg=BG)
-        top.resizable(False, False)
-        top.transient(win.root)
-        px = win.px
-        menu = GameMenu(top, px(720), win.scale, title, header=lambda c, m: px(18))
-        menu.pack()
-        menu.set([MenuRow(line) for line in lines],
-                 [[MenuButton(ok_text, self._ok), MenuButton("CANCEL", top.destroy, primary=True)]])
-        top.update_idletasks()
-        x = win.root.winfo_rootx() + (win.root.winfo_width() - top.winfo_reqwidth()) // 2
-        top.geometry(f"+{max(0, x)}+{win.root.winfo_rooty() + 80}")
-        top.bind("<Escape>", lambda e: top.destroy())
-        top.grab_set()
+    def __init__(self, win: LauncherWindow) -> None:
+        super().__init__(win.root, bg=BG)
+        self.win = win
+        self.keep = win.core.settings.keep_vr_settings
+        kept = ("Your VR settings are kept and come back if you install again." if self.keep
+                else "Your VR settings are deleted too (see Advanced to change this).")
+        message = ("Are you sure you want to remove the VR mod?\n\n"
+                   f"Portal 2 goes back to the way it was before. {kept}\n\n"
+                   "To just play without VR, switch the VR mod off instead.")
+        self.menu = GameMenu(self, win.width, win.scale, "Remove VR mod", header=win._draw_header)
+        self.menu.pack()
+        self.menu.set([MenuRow(message, kind="message")],
+                      [[MenuButton("REMOVE", self.remove), MenuButton("CANCEL", win.back)]])
 
-    def _ok(self) -> None:
-        self.result = True
-        self.top.destroy()
-
-    def ask(self) -> bool:
-        self.win.root.wait_window(self.top)
-        return self.result
+    def remove(self) -> None:
+        self.win.back()
+        self.win.core.uninstall(self.keep)

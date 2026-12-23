@@ -1,3 +1,5 @@
-# Only needed to develop and build the launcher. Running it needs nothing beyond Python 3.9+ (Tk ships with Python on Windows).
+# Running it needs Python 3.9+ (Tk ships with Python on Windows). Pillow draws the tile turn; without it screens just change.
+# pytest and pyinstaller are only needed to develop and build.
+pillow>=10
 pytest>=8
 pyinstaller>=6

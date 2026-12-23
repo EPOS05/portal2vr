@@ -192,6 +192,7 @@ private:
     std::vector<std::pair<Screen, int>> history_;    // the screens above this one and their list page
     int navigation_ = 0, direction_ = 1;
     bool previousDirty_ = true;
+    unsigned hintsPending_ = 0;                 // help panels still to be drawn, one bit each
     std::vector<Page> pages_;                   // of the current screen
     std::vector<Page> settings_;
     std::vector<SaveEntry> saves_;

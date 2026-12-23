@@ -43,6 +43,7 @@ const float kWingGapMeters = 0.03f;
 const float kWingAngleDeg = 30.f;
 const double kSlideSeconds = 0.25;
 const double kAssembleSeconds = 0.75;        // a dialog opened from the main menu, or closed back to it
+const double kClearSeconds = 0.18;           // back to the main menu: the help panel is gone this long before the tiles turn
 const float kSlidePixels = 320.f;
 // The little "VR SETTINGS" tab that opens it, bottom right of the menu.
 const float kTabWidthMeters = 0.62f;
@@ -111,7 +112,7 @@ void panelLog(const std::string &line)
         std::error_code ec;
         const auto size = std::filesystem::exists(path, ec) ? std::filesystem::file_size(path, ec) : 0;
         out.open(path, size > 512 * 1024 ? std::ios::trunc : std::ios::app);
-        if (out) out << "---- game started ----\n";
+        if (out) out << "---- game started (built " __DATE__ " " __TIME__ ") ----\n";
         return out;
     }();
     if (!f) return;
@@ -409,6 +410,8 @@ static void placeLayer(vr::IVROverlay *overlay, vr::VROverlayHandle_t handle, vr
     overlay->SetOverlayTransformAbsolute(handle, space, &m);
 }
 
+constexpr float kWaitingLight = 0.6f;           // the screen waiting on the left is dimmed
+
 static int layerTier(int layer)
 {
     using P = menu::SettingsPanel;
@@ -480,6 +483,9 @@ void VR::CreateSettingsLayer(int l)
         m_Overlay->SetOverlayWidthInMeters(m_SettingsHandles[l][b], kPanelWidthMeters);
         m_Overlay->SetOverlaySortOrder(m_SettingsHandles[l][b], 20 + layerTier(l));        // above the menu overlay
 
+        if (l == menu::SettingsPanel::kLayerPrevious)        // dimmed here, not in its picture: it can light up again
+            m_Overlay->SetOverlayColor(m_SettingsHandles[l][b], kWaitingLight, kWaitingLight, kWaitingLight);
+
         // No SteamVR laser on the panel: see ProcessSettingsInput
         m_Overlay->SetOverlayInputMethod(m_SettingsHandles[l][b], vr::VROverlayInputMethod_None);
     }
@@ -530,10 +536,13 @@ static menu::SettingsPanel::Screen g_lastScreen = menu::SettingsPanel::Screen::M
 static bool g_newStale = true;          // the coming screen has to be composed again
 static bool g_holding = false;          // other screens: the one being left stays up until the next can slide in
 static bool g_holdShown = false;
-// Going back is the forward slide in reverse: the screen waiting on the left comes to the middle and grows.
-static vr::VROverlayHandle_t g_return = vr::k_ulOverlayHandleInvalid;
-static menu::VideoTexture g_returnTexture;
+// Going back is the forward slide in reverse: the screen waiting on the left comes to the middle and grows. Nothing is
+// drawn or sent for it: the overlays that already hold those pictures are the ones that move.
+static vr::VROverlayHandle_t g_return = vr::k_ulOverlayHandleInvalid;    // the one coming back; a spare between times
+static bool g_returnShown = false;
 static bool g_returning = false;
+struct LeavingLayer { vr::VROverlayHandle_t handle; vr::HmdMatrix34_t at; };
+static std::vector<LeavingLayer> g_leaving;     // the parts of the screen being closed, where they were
 static int g_flips = 0;                 // flip clicks played for this animation
 constexpr int kFlips = 12;              // as Portal 2 does it: a run of the same click
 constexpr double kFlipGap = 0.06;       // seconds between two
@@ -546,6 +555,8 @@ static void hideAssembly(vr::IVROverlay *overlay)
     g_assembling = g_holding = g_returning = false;
     if (g_assemble != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(g_assemble);
     if (g_return != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(g_return);
+    g_returnShown = false;
+    g_leaving.clear();
 }
 
 // While a moving picture stands in for the panel, its layers wait (unseen) where they will be at rest.
@@ -578,50 +589,37 @@ static bool showAssembly(vr::IVROverlay *overlay, IDirect3DDevice9 *device, vr::
     return true;
 }
 
-// The screen being returned to, as one picture. False if it cannot be shown.
-static bool sendReturning(vr::IVROverlay *overlay, IDirect3DDevice9 *device, const menu::Canvas &screen)
-{
-    if (g_return == vr::k_ulOverlayHandleInvalid)
-    {
-        if (overlay->CreateOverlay("P2VRMenuReturn", "Portal 2 VR Complete menu return", &g_return) != vr::VROverlayError_None)
-            return false;
-        overlay->SetOverlaySortOrder(g_return, 31);
-        overlay->SetOverlayInputMethod(g_return, vr::VROverlayInputMethod_None);
-    }
-    static menu::Picture frame;
-    menu::transitionFrame(screen, screen, 0.f, false, frame);
-    const vr::Texture_t *shared = g_returnTexture.upload(device, frame);
-    return shared && overlay->SetOverlayTexture(g_return, shared) == vr::VROverlayError_None;
-}
-
-// `s` from 0 to 1: the returning screen goes from the left wing to the middle while the one being closed drifts off to
+// `s` from 0 to 1: the waiting screen goes from the left wing to the middle while the one being closed drifts off to
 // the right and fades. Only positions change, so it is as smooth as the headset.
 static void moveReturning(vr::IVROverlay *overlay, vr::ETrackingUniverseOrigin space, const vr::HmdMatrix34_t &panel, float s)
 {
     const float eased = 1.f - (1.f - s) * (1.f - s) * (1.f - s);
-    const float grown = (float)(menu::SettingsPanel::kWidth + 2 * menu::kTile) / menu::SettingsPanel::kWidth;   // its margin
     const menu::Plane middle = middlePlane(panel);
-    const menu::Plane wing = menu::wingPlane(middle, -1, kPanelWidthMeters, kPrevWidthMeters, kWingGapMeters, kWingAngleDeg);
-    vr::HmdMatrix34_t in, out;
-    for (int i = 0; i < 3; ++i)
+    if (g_returnShown)
     {
-        in.m[i][0] = wing.r[i] + (middle.r[i] - wing.r[i]) * eased;
-        in.m[i][1] = middle.u[i];
-        in.m[i][2] = wing.n[i] + (middle.n[i] - wing.n[i]) * eased;
-        in.m[i][3] = wing.c[i] + (middle.c[i] - wing.c[i]) * eased;
-        out.m[i][0] = middle.r[i];
-        out.m[i][1] = middle.u[i];
-        out.m[i][2] = middle.n[i];
-        out.m[i][3] = middle.c[i] + middle.r[i] * eased * kSlidePixels * kMetersPerPixel - middle.n[i] * 0.01f;
+        const menu::Plane wing = menu::wingPlane(middle, -1, kPanelWidthMeters, kPrevWidthMeters, kWingGapMeters, kWingAngleDeg);
+        vr::HmdMatrix34_t in;
+        for (int i = 0; i < 3; ++i)
+        {
+            in.m[i][0] = wing.r[i] + (middle.r[i] - wing.r[i]) * eased;
+            in.m[i][1] = middle.u[i];
+            in.m[i][2] = wing.n[i] + (middle.n[i] - wing.n[i]) * eased;
+            in.m[i][3] = wing.c[i] + (middle.c[i] - wing.c[i]) * eased;
+        }
+        overlay->SetOverlayWidthInMeters(g_return, kPrevWidthMeters + (kPanelWidthMeters - kPrevWidthMeters) * eased);
+        overlay->SetOverlayTransformAbsolute(g_return, space, &in);
+        const float light = kWaitingLight + (1.f - kWaitingLight) * eased;
+        overlay->SetOverlayColor(g_return, light, light, light);
     }
-    overlay->SetOverlayWidthInMeters(g_return, (kPrevWidthMeters + (kPanelWidthMeters - kPrevWidthMeters) * eased) * grown);
-    overlay->SetOverlayTransformAbsolute(g_return, space, &in);
-    const float light = 0.6f + 0.4f * eased;                // the waiting screen is dimmed
-    overlay->SetOverlayColor(g_return, light, light, light);
-    overlay->ShowOverlay(g_return);
-    overlay->SetOverlayWidthInMeters(g_assemble, kPanelWidthMeters * grown);
-    overlay->SetOverlayTransformAbsolute(g_assemble, space, &out);
-    overlay->SetOverlayAlpha(g_assemble, 1.f - eased);
+    if (s >= 1.f) return;       // from here on those overlays get the new screen's pictures
+    for (const LeavingLayer &leaving : g_leaving)
+    {
+        vr::HmdMatrix34_t out = leaving.at;
+        for (int i = 0; i < 3; ++i)
+            out.m[i][3] += middle.r[i] * eased * kSlidePixels * kMetersPerPixel - middle.n[i] * 0.01f;
+        overlay->SetOverlayTransformAbsolute(leaving.handle, space, &out);
+        overlay->SetOverlayAlpha(leaving.handle, 1.f - eased);
+    }
 }
 
 // What is behind the main menu: the video Portal 2 itself shows there, so it matches the music. Without it (or with a
@@ -743,6 +741,45 @@ void VR::PlaceSettingsLayers()
     }
 }
 
+// Takes the overlay that shows the waiting screen on the left out of its layer, to move it to the middle, and notes
+// where the parts of the screen being closed are.
+void VR::BeginReturn()
+{
+    constexpr int wing = menu::SettingsPanel::kLayerPrevious;
+    for (int l = 0; l < kSettingsLayerCount; ++l)
+    {
+        if (m_SettingsPanel->layer(l).plane != 0 || !m_SettingsShown[l]) continue;
+        LeavingLayer leaving = { m_SettingsHandles[l][m_SettingsFront[l]], {} };
+        vr::ETrackingUniverseOrigin origin;
+        if (m_Overlay->GetOverlayTransformAbsolute(leaving.handle, &origin, &leaving.at) == vr::VROverlayError_None)
+            g_leaving.push_back(leaving);
+    }
+
+    if (!m_SettingsShown[wing]) return;         // not up yet: the screen being closed just fades
+    if (g_return == vr::k_ulOverlayHandleInvalid)
+    {
+        if (m_Overlay->CreateOverlay("P2VRSettingsSpare", "Portal 2 VR Complete Settings", &g_return) != vr::VROverlayError_None)
+        {
+            g_return = vr::k_ulOverlayHandleInvalid;
+            return;
+        }
+        m_Overlay->SetOverlayInputMethod(g_return, vr::VROverlayInputMethod_None);
+    }
+    // the spare takes its place in the layer, and gets the next picture of the left wing
+    vr::VROverlayHandle_t &slot = m_SettingsHandles[wing][m_SettingsFront[wing]];
+    std::swap(slot, g_return);
+    m_Overlay->HideOverlay(slot);
+    m_Overlay->SetOverlaySortOrder(slot, 20 + layerTier(wing));
+    m_Overlay->SetOverlayColor(slot, kWaitingLight, kWaitingLight, kWaitingLight);
+    m_SettingsShown[wing] = false;
+    m_SettingsUploaded[wing] = false;
+    m_SettingsPanel->layer(wing).pixels = true;
+
+    m_Overlay->SetOverlaySortOrder(g_return, 31);
+    m_Overlay->SetOverlayAlpha(g_return, 1.f);
+    g_returnShown = true;
+}
+
 // Going to another screen: it slides in once all of its pictures have arrived, so no half-drawn menu is seen.
 void VR::AnimateSettingsPanel()
 {
@@ -765,12 +802,19 @@ void VR::AnimateSettingsPanel()
         if (g_assembling || g_returning)        // nothing to wait for: they start from pictures we already have
         {
             m_NavWaiting = 0;
-            m_NavStart = now;
+            // closing a dialog: a short beat in which only the help panel goes, then the tiles
+            m_NavStart = g_disassembling ? now + kClearSeconds : now;
         }
         g_newStale = true;
         g_holding = !g_assembling && !g_returning;
         g_holdShown = false;
         g_lastScreen = screen;
+
+        if (g_assembling || g_returning)        // the help panel on the right goes first, so the move is clean
+            for (int l = 0; l < kSettingsLayerCount; ++l)
+                if (m_SettingsPanel->layer(l).plane > 0) HideSettingsLayer(l, false);
+        if (g_returning)
+            BeginReturn();
     }
     if (m_NavWaiting == 0 && m_NavStart == 0) return;
 
@@ -786,40 +830,17 @@ void VR::AnimateSettingsPanel()
         }
     }
     const double seconds = g_assembling ? kAssembleSeconds : kSlideSeconds;
-    m_Slide = m_NavStart == 0 ? 0.f : (float)(std::min)(1.0, (now - m_NavStart) / seconds);
-    PlaceSettingsLayers();
+    m_Slide = m_NavStart == 0 ? 0.f : (float)std::clamp((now - m_NavStart) / seconds, 0.0, 1.0);
+    if (!(g_returning && m_Slide < 1.f)) PlaceSettingsLayers();    // the screen being closed keeps its old layout
 
-    // the tiles stay on their last picture until the real layers have all been sent
+    // the tiles (or the returning screen) stay up until the real layers have all been sent
     bool handOver = true;
     if ((g_assembling || g_returning) && m_NavStart != 0 && m_Slide >= 1.f && now - m_NavStart < seconds + 1.0)
         for (int l = 0; l < kSettingsLayerCount; ++l)
             if (m_SettingsPanel->layer(l).visible && m_SettingsPanel->layer(l).pixels) handOver = false;
 
-    if (g_returning && m_NavStart != 0)
-    {
-        if (m_Slide >= 1.f && handOver)
-            hideAssembly(m_Overlay);
-        else
-        {
-            bool shown = true;
-            if (g_newStale || !g_holdShown)
-            {
-                IDirect3DDevice9 *device = nullptr;
-                if (m_D9LeftEyeSurface && FAILED(m_D9LeftEyeSurface->GetDevice(&device))) device = nullptr;
-                if (!g_holdShown)       // the screen being closed, once
-                    shown = showAssembly(m_Overlay, device, m_SettingsSpace, m_SettingsPose, g_oldScreen, g_oldScreen, 0.f, false);
-                m_SettingsPanel->compose(g_newScreen);
-                shown = shown && sendReturning(m_Overlay, device, g_newScreen);
-                if (device) device->Release();
-                g_holdShown = true;
-                g_newStale = false;
-            }
-            if (shown)
-                moveReturning(m_Overlay, m_SettingsSpace, m_SettingsPose, m_Slide);
-            else
-                hideAssembly(m_Overlay);
-        }
-    }
+    if (g_returning && m_NavStart != 0 && m_Slide >= 1.f && handOver)
+        hideAssembly(m_Overlay);
 
     if (g_holding)
     {
@@ -879,6 +900,8 @@ void VR::AnimateSettingsPanel()
             if (m_SettingsHandles[l][b] != vr::k_ulOverlayHandleInvalid)
                 m_Overlay->SetOverlayAlpha(m_SettingsHandles[l][b], alpha);
     }
+    if (g_returning && m_NavStart != 0)     // after the alphas: the screen being closed fades by itself
+        moveReturning(m_Overlay, m_SettingsSpace, m_SettingsPose, m_Slide);
     if (m_Slide >= 1.f && handOver) m_NavStart = 0;
 }
 
