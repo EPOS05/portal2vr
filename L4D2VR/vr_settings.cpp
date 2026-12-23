@@ -43,7 +43,6 @@ const float kWingGapMeters = 0.03f;
 const float kWingAngleDeg = 30.f;
 const double kSlideSeconds = 0.25;
 const double kAssembleSeconds = 0.75;        // a dialog opened from the main menu, or closed back to it
-const double kClearSeconds = 0.18;           // back to the main menu: the help panel is gone this long before the tiles turn
 const float kSlidePixels = 320.f;
 // The little "VR SETTINGS" tab that opens it, bottom right of the menu.
 const float kTabWidthMeters = 0.62f;
@@ -543,6 +542,10 @@ static bool g_returnShown = false;
 static bool g_returning = false;
 struct LeavingLayer { vr::VROverlayHandle_t handle; vr::HmdMatrix34_t at; };
 static std::vector<LeavingLayer> g_leaving;     // the parts of the screen being closed, where they were
+// going back, the help panel on the right leaves the same way, on its own clock (the tiles take longer)
+static std::vector<LeavingLayer> g_helpLeaving;
+static double g_helpLeftAt = 0;
+static vr::ETrackingUniverseOrigin g_helpSpace;
 static int g_flips = 0;                 // flip clicks played for this animation
 constexpr int kFlips = 12;              // as Portal 2 does it: a run of the same click
 constexpr double kFlipGap = 0.06;       // seconds between two
@@ -550,8 +553,22 @@ constexpr double kFlipGap = 0.06;       // seconds between two
 static menu::Canvas g_oldScreen(menu::SettingsPanel::kWidth, menu::SettingsPanel::kHeight);
 static menu::Canvas g_newScreen(menu::SettingsPanel::kWidth, menu::SettingsPanel::kHeight);
 
+// Hides what is left of the leaving help panel. Its overlay shows the next help text later, so it gets its place and
+// opacity back.
+static void dropHelpLeaving(vr::IVROverlay *overlay)
+{
+    for (const LeavingLayer &leaving : g_helpLeaving)
+    {
+        overlay->HideOverlay(leaving.handle);
+        overlay->SetOverlayTransformAbsolute(leaving.handle, g_helpSpace, &leaving.at);
+        overlay->SetOverlayAlpha(leaving.handle, 1.f);
+    }
+    g_helpLeaving.clear();
+}
+
 static void hideAssembly(vr::IVROverlay *overlay)
 {
+    dropHelpLeaving(overlay);
     g_assembling = g_holding = g_returning = false;
     if (g_assemble != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(g_assemble);
     if (g_return != vr::k_ulOverlayHandleInvalid) overlay->HideOverlay(g_return);
@@ -589,6 +606,29 @@ static bool showAssembly(vr::IVROverlay *overlay, IDirect3DDevice9 *device, vr::
     return true;
 }
 
+// Part of a screen being left: it drifts to the right and fades. eased: 0 just started, 1 gone.
+static void moveLeaving(vr::IVROverlay *overlay, vr::ETrackingUniverseOrigin space, const menu::Plane &middle,
+                        const LeavingLayer &leaving, float eased)
+{
+    vr::HmdMatrix34_t out = leaving.at;
+    for (int i = 0; i < 3; ++i)
+        out.m[i][3] += middle.r[i] * eased * kSlidePixels * kMetersPerPixel - middle.n[i] * 0.01f;
+    overlay->SetOverlayTransformAbsolute(leaving.handle, space, &out);
+    overlay->SetOverlayAlpha(leaving.handle, 1.f - eased);
+}
+
+// Takes the help panel on its way out, with the same easing and time as going back a screen.
+static void moveHelpLeaving(vr::IVROverlay *overlay, vr::ETrackingUniverseOrigin space, const vr::HmdMatrix34_t &panel,
+                            double now)
+{
+    if (g_helpLeaving.empty()) return;
+    const float s = (float)std::clamp((now - g_helpLeftAt) / kSlideSeconds, 0.0, 1.0);
+    const float eased = 1.f - (1.f - s) * (1.f - s) * (1.f - s);
+    for (const LeavingLayer &leaving : g_helpLeaving)
+        moveLeaving(overlay, space, middlePlane(panel), leaving, eased);
+    if (s >= 1.f) dropHelpLeaving(overlay);
+}
+
 // `s` from 0 to 1: the waiting screen goes from the left wing to the middle while the one being closed drifts off to
 // the right and fades. Only positions change, so it is as smooth as the headset.
 static void moveReturning(vr::IVROverlay *overlay, vr::ETrackingUniverseOrigin space, const vr::HmdMatrix34_t &panel, float s)
@@ -613,13 +653,7 @@ static void moveReturning(vr::IVROverlay *overlay, vr::ETrackingUniverseOrigin s
     }
     if (s >= 1.f) return;       // from here on those overlays get the new screen's pictures
     for (const LeavingLayer &leaving : g_leaving)
-    {
-        vr::HmdMatrix34_t out = leaving.at;
-        for (int i = 0; i < 3; ++i)
-            out.m[i][3] += middle.r[i] * eased * kSlidePixels * kMetersPerPixel - middle.n[i] * 0.01f;
-        overlay->SetOverlayTransformAbsolute(leaving.handle, space, &out);
-        overlay->SetOverlayAlpha(leaving.handle, 1.f - eased);
-    }
+        moveLeaving(overlay, space, middle, leaving, eased);
 }
 
 // What is behind the main menu: the video Portal 2 itself shows there, so it matches the music. Without it (or with a
@@ -802,17 +836,28 @@ void VR::AnimateSettingsPanel()
         if (g_assembling || g_returning)        // nothing to wait for: they start from pictures we already have
         {
             m_NavWaiting = 0;
-            // closing a dialog: a short beat in which only the help panel goes, then the tiles
-            m_NavStart = g_disassembling ? now + kClearSeconds : now;
+            m_NavStart = now;
         }
         g_newStale = true;
         g_holding = !g_assembling && !g_returning;
         g_holdShown = false;
         g_lastScreen = screen;
 
-        if (g_assembling || g_returning)        // the help panel on the right goes first, so the move is clean
+        if (g_assembling || g_returning)        // nothing of the help panel on the right stays behind
             for (int l = 0; l < kSettingsLayerCount; ++l)
-                if (m_SettingsPanel->layer(l).plane > 0) HideSettingsLayer(l, false);
+            {
+                if (m_SettingsPanel->layer(l).plane <= 0) continue;
+                LeavingLayer help = { m_SettingsHandles[l][m_SettingsFront[l]], {} };
+                if ((g_disassembling || g_returning) && m_SettingsShown[l]
+                    && m_Overlay->GetOverlayTransformAbsolute(help.handle, &g_helpSpace, &help.at) == vr::VROverlayError_None)
+                {
+                    g_helpLeaving.push_back(help);      // it moves out instead of vanishing
+                    g_helpLeftAt = now;
+                    m_SettingsShown[l] = false;         // no longer the panel's to show or hide
+                }
+                else
+                    HideSettingsLayer(l, false);
+            }
         if (g_returning)
             BeginReturn();
     }
@@ -902,6 +947,7 @@ void VR::AnimateSettingsPanel()
     }
     if (g_returning && m_NavStart != 0)     // after the alphas: the screen being closed fades by itself
         moveReturning(m_Overlay, m_SettingsSpace, m_SettingsPose, m_Slide);
+    moveHelpLeaving(m_Overlay, m_SettingsSpace, m_SettingsPose, now);    // last: PlaceSettingsLayers put it back
     if (m_Slide >= 1.f && handOver) m_NavStart = 0;
 }
 

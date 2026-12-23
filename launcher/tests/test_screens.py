@@ -92,19 +92,62 @@ def test_the_picture_of_the_window_matches_the_window(root):
 
 def test_text_box_is_there_from_the_start_and_keeps_long_text_inside(root):
     from p2vr.ui import raster
-    from p2vr.ui.window import GameMenu, MenuRow
+    from p2vr.ui.window import GameMenu, MenuRow, TextBox
 
     menu = GameMenu(root, 600, 1.0, "ADVANCED")
     menu.pack()
-    entry = tk.Entry(menu, bg="#ffffff", relief="flat", highlightthickness=1, highlightbackground="#ffffff")
-    entry.insert(0, "-insecure " * 30)
-    menu.set([MenuRow("Launch options", kind="entry", widget=entry)], [])
+    box = TextBox(menu, ("Barlow Condensed", -21), "-insecure " * 30)
+    menu.set([MenuRow("Launch options", kind="entry", widget=box)], [])
     root.update()
-    assert entry.winfo_ismapped()
+    assert box.winfo_ismapped()
     x0, y0, x1, y1 = menu._field_box(0)
-    assert x0 < entry.winfo_x() and entry.winfo_x() + entry.winfo_width() < x1
+    assert x0 < box.winfo_x() and box.winfo_x() + box.winfo_width() < x1
     shown = raster.picture(root)
     assert shown.getpixel((x1 - 2, (y0 + y1) // 2)) == (255, 255, 255)     # nothing runs over the right side
+
+
+@pytest.mark.parametrize("focused", [False, True])
+def test_text_box_looks_the_same_on_screen_and_in_the_tile_turn(root, focused):
+    """Otherwise its text shifts when a turn starts or ends."""
+    from PIL import ImageChops, ImageGrab
+    from p2vr.ui import raster
+    from p2vr.ui.window import TextBox
+
+    box = TextBox(root, ("DejaVu Sans", -21), "-insecure -novid -width 1920")
+    box.BLINK_MS = 60000                                    # the caret holds still
+    box.place(x=10, y=10, width=400, height=34)
+    root.geometry("440x60+0+0")
+    root.update()
+    if focused:
+        box.focus_force()
+    time.sleep(0.2)
+    root.update()
+    x, y = box.winfo_rootx(), box.winfo_rooty()
+    try:
+        real = ImageGrab.grab((x, y, x + 400, y + 34)).convert("RGB")
+    except OSError:
+        pytest.skip("cannot read the screen here")
+    drawn = raster.picture(root).crop((10, 10, 410, 44))
+    off = ImageChops.difference(real, drawn).convert("L").point(lambda v: 255 if v > 8 else 0)
+    assert off.histogram()[255] < 20
+
+
+def test_text_box_types_copies_and_pastes(root):
+    from p2vr.ui.window import TextBox
+
+    box = TextBox(root, ("DejaVu Sans", -21), "-novid")
+    box.place(x=0, y=0, width=300, height=34)
+    root.update()
+    box.focus_force()
+    root.update()
+    box.event_generate("<KeyPress>", keysym="space")
+    box.event_generate("<KeyPress>", keysym="x")
+    assert box.get() == "-novid x"
+    box.event_generate("<Control-a>")
+    box.event_generate("<Control-c>")
+    box.event_generate("<KeyPress>", keysym="End")
+    box.event_generate("<Control-v>")
+    assert box.get() == "-novid x-novid x"
 
 
 @pytest.mark.parametrize("closing", [False, True])

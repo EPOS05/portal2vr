@@ -126,6 +126,11 @@ def text_picture(widget: tk.Misc, text: str, spec, fill: str, width: int = 0):
     return img, wide, high
 
 
+def text_width(widget: tk.Misc, text: str, spec) -> float:
+    """How wide `text_picture` draws it."""
+    return _font(widget, spec).pil.getlength(text)
+
+
 def _line(draw: ImageDraw.ImageDraw, x: float, top: float, text: str, font: _Font, fill) -> None:
     draw.text((x, top + font.ascent), text, font=font.pil, fill=fill, anchor="ls")
 
@@ -159,22 +164,6 @@ def _canvas(c: tk.Canvas, size: Tuple[int, int]) -> Image.Image:
     return img
 
 
-def _entry(w: tk.Entry, size: Tuple[int, int]) -> Image.Image:
-    img = Image.new("RGB", size, _colour(w, w.cget("bg")))
-    draw = ImageDraw.Draw(img)
-    edge = w.winfo_pixels(w.cget("highlightthickness"))
-    if edge:
-        colour = w.cget("highlightcolor") if w.focus_displayof() == w else w.cget("highlightbackground")
-        draw.rectangle((0, 0, size[0] - 1, size[1] - 1), outline=_colour(w, colour), width=edge)
-    font = _font(w, w.cget("font"))
-    inset = edge + w.winfo_pixels(w.cget("bd"))
-    inner = img.crop((inset, inset, max(inset + 1, size[0] - inset), max(inset + 1, size[1] - inset)))
-    _line(ImageDraw.Draw(inner), 1, (size[1] - font.line) // 2 - inset,
-          w.get()[w.index("@0"):], font, _colour(w, w.cget("fg")))
-    img.paste(inner, (inset, inset))                # long text stops at the border, as in Tk
-    return img
-
-
 def picture(root: tk.Misc, skip: tk.Misc = None) -> Image.Image:
     """The window as it is (or is about to be) painted, without `skip`."""
     out = Image.new("RGB", (root.winfo_width(), root.winfo_height()), _colour(root, root.cget("bg")))
@@ -188,8 +177,6 @@ def picture(root: tk.Misc, skip: tk.Misc = None) -> Image.Image:
             size = (child.winfo_width(), child.winfo_height())
             if isinstance(child, tk.Canvas):
                 part = _canvas(child, size)
-            elif isinstance(child, tk.Entry):
-                part = _entry(child, size)
             else:
                 part = Image.new("RGB", size, _colour(child, child.cget("bg")))
             out.paste(part, (child.winfo_rootx() - origin[0], child.winfo_rooty() - origin[1]))

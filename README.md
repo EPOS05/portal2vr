@@ -40,14 +40,14 @@ the game's own menu sounds. Behind the main menu plays the same video as on the 
 you pause the level stays around you. Going from the main menu to another screen and back, tiles turn over as they do in
 Portal 2.
 
-<p align="center"><img src="imgs/main-menu.png" width="800" alt="The VR main menu and its new game screen"></p>
+<p align="center"><img src="imgs/main-menu.jpg" width="800" alt="The VR main menu over Portal 2's menu video"></p>
 
-<p align="center"><img src="imgs/pause-menu.png" width="800" alt="The VR pause menu and its load game screen"></p>
+<p align="center"><img src="imgs/pause-menu.jpg" width="800" alt="The VR pause menu and its load game screen"></p>
 
 **VR SETTINGS** is part of both, so you can change comfort, controls, weapon and visual
 options without leaving the game. Its four pages are shown here.
 
-<p align="center"><img src="imgs/vr-settings.png" width="800" alt="The four pages of the in-game VR SETTINGS panel"></p>
+<p align="center"><img src="imgs/vr-settings.jpg" width="800" alt="The four pages of the in-game VR SETTINGS panel"></p>
 
 ## Things that work
 * Singleplayer
@@ -124,11 +124,12 @@ These options are in `VR/config.txt`:
 ## VR menus and settings
 Point either controller at a row and pull the trigger (`A` also works on the right hand). The menu button (`Y`, or the
 left `B` on Index) or `B` goes back one screen, and on the first screen closes the menu. The left stick switches between
-the settings tabs. The screen you are on is in the middle and help for the row you point at is on the right. A screen you
+the settings tabs. The screen you are on is in the middle and help for the row you point at is on the right; for Load game
+and New game that includes the save's or chapter's picture. A screen you
 came to from another one, such as from the pause menu, leaves that one waiting dimmed on the left (click it to go back).
 Screens opened from the main menu have nothing on the left.
 
-<p align="center"><img src="imgs/menu-panels.png" width="800" alt="The three panels of the VR menu"></p>
+<p align="center"><img src="imgs/menu-panels.jpg" width="800" alt="The three panels of the VR menu"></p>
 
 **Main menu** (when the game starts, and after leaving a level):
 
@@ -158,9 +159,9 @@ ends up out of view (the headset was on your desk when the game started, or you 
 you after a moment.
 
 On Portal 2's own menus a small tab sits next to them: **VR MENU** takes you back to the VR menu. The settings cover
-turning, comfort vignettes and menu distance, controls (left-handed, aim indicator and dot size, room-scale walking and
-portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, tilt through
-portals, steady gun, VR menus on/off). Changes apply immediately, except menu distance and anti-aliasing, and are saved to
+turning, positional tracking, comfort vignettes and menu distance, controls (left-handed, aim indicator and dot size, room-scale walking and
+portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, desktop mirror, tilt through
+portals, steady gun, VR menus on/off). Changes apply immediately, except menu distance, anti-aliasing and VR menus, and are saved to
 `VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
 
 The main menu video is the one Portal 2 shows for how far you have come. To have a still picture of your own there
@@ -178,7 +179,7 @@ Source: [`L4D2VR/menu/`](L4D2VR/menu), [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_sett
 L4D2VR/      the mod (C++, Visual Studio). Building it copies d3d9.dll into modfiles/bin
   menu/      the in-game VR menus and settings panel (renderer, transition, config patcher, save list, tests)
 modfiles/    exactly what gets installed into the Portal 2 folder (d3d9.dll, VR/config.txt, DLC vpk, ...)
-imgs/        icon used by the README, the launcher and the exe
+imgs/        icon and logo (launcher and exe) and the README screenshots
 launcher/    the Python launcher: installs / updates modfiles, switches the mod on or off, starts VR
 dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
 ```
@@ -192,15 +193,16 @@ dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
   applied (the whole zip is downloaded). Settings, logs and mod files live in the `data` folder next to the launcher exe.
 
 ```
-launcher/main.py            entry point
-launcher/p2vr/__init__.py   version and the GitHub repository (the one place to change if the repo moves)
-launcher/p2vr/ui/window.py  the window and its screens (plain Tk, drawn on a canvas in the game's menu style)
-launcher/p2vr/ui/tiles.py   the tile turn between those screens (the same as the VR menu's)
-launcher/p2vr/ui/raster.py  draws a picture of the window for the tiles to turn
-launcher/p2vr/core.py       UI-independent controller (state, tasks, launching)
-launcher/p2vr/installer.py  install / repair / uninstall / switch on+off
-launcher/p2vr/updater.py    GitHub release download, verification, staging
-launcher/p2vr/modconfig.py  comment-preserving config.txt editor
+launcher/main.py              entry point
+launcher/p2vr/__init__.py     version and the GitHub repository (the one place to change if the repo moves)
+launcher/p2vr/ui/window.py    the window and its screens (plain Tk, drawn on a canvas in the game's menu style)
+launcher/p2vr/ui/textline.py  typing, cursor and selection in the launch options box
+launcher/p2vr/ui/tiles.py     the tile turn between those screens (the same as the VR menu's)
+launcher/p2vr/ui/raster.py    draws a picture of the window for the tiles to turn
+launcher/p2vr/core.py         UI-independent controller (state, tasks, launching)
+launcher/p2vr/installer.py    install / repair / uninstall / switch on+off
+launcher/p2vr/updater.py      GitHub release download, verification, staging
+launcher/p2vr/modconfig.py    comment-preserving config.txt editor
 ```
 
 ## Uninstall

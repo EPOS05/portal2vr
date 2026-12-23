@@ -26,6 +26,7 @@ from ..installer import ModState
 from ..procs import open_folder, open_url
 from ..settings import DEFAULT_LAUNCH_OPTIONS, Settings
 from ..updater import LAUNCHER_TAG_PREFIX
+from .textline import TextLine
 from .tiles import TileWipe
 
 try:
@@ -207,6 +208,145 @@ class PictureCanvas(tk.Canvas):
         left = x if "w" in anchor else x - wide if anchor.endswith("e") else x - wide // 2
         top = y if anchor.startswith("n") else y - high if anchor.startswith("s") else y - high // 2
         return self.create_image(left - raster.PAD, top - raster.PAD, image=photo, anchor="nw", tags=tags)
+
+
+class TextBox(PictureCanvas):
+    """The one-line text box. It draws its text the way everything else here does: a Tk Entry draws letters a little
+    differently from the pictures the tile turn is made of, so its text shifted when a turn started or ended."""
+
+    EDGE = 6        # from the border to the text
+    BLINK_MS = 530
+
+    def __init__(self, parent: tk.Misc, spec, text: str = "") -> None:
+        super().__init__(parent, width=10, height=10, bg="#ffffff", highlightthickness=0, bd=0, cursor="xterm",
+                         takefocus=1)
+        self.spec = spec
+        self.font = tkfont.Font(self, font=spec)
+        self.line = TextLine(text)
+        self._scroll = 0
+        self._focused = self._caret = False
+        self._blink: Optional[str] = None
+        self.bind("<KeyPress>", self._key)
+        for keys, action in (("a", self._all), ("c", self._copy), ("x", self._cut), ("v", self._paste)):
+            self.bind(f"<Control-{keys}>", action)
+            self.bind(f"<Control-{keys.upper()}>", action)          # with Caps Lock on
+        self.bind("<ButtonPress-1>", lambda e: self._point(e.x, False))
+        self.bind("<Shift-ButtonPress-1>", lambda e: self._point(e.x, True))
+        self.bind("<B1-Motion>", lambda e: self._point(e.x, True))
+        self.bind("<Double-Button-1>", self._word_at)
+        self.bind("<FocusIn>", lambda e: self._focus_changed(True))
+        self.bind("<FocusOut>", lambda e: self._focus_changed(False))
+        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<Destroy>", lambda e: self._stop_blinking())
+
+    def get(self) -> str:
+        return self.line.text
+
+    def set(self, text: str) -> None:
+        self.line.set(text)
+        self._redraw()
+
+    def _wide(self, text: str) -> int:
+        if raster is None:
+            return self.font.measure(text)
+        return int(round(raster.text_width(self, text, self.spec)))
+
+    def _redraw(self) -> None:
+        width, height = self.winfo_width(), self.winfo_height()
+        self.delete("all")
+        self._texts.clear()
+        self.pictures.clear()
+        if width < 2:
+            return                          # not placed yet: <Configure> draws it
+        room = width - 2 * self.EDGE
+        caret = self._wide(self.line.text[:self.line.cursor])
+        if not self._focused:
+            self._scroll = 0                # at rest the text shows from its start
+        else:
+            self._scroll = max(min(self._scroll, caret), caret - room)
+            self._scroll = max(0, min(self._scroll, self._wide(self.line.text) - room))
+        left = self.EDGE - self._scroll
+        tall = self.font.metrics("linespace")
+        top = (height - tall) // 2
+        a, b = self.line.selection()
+        if self._focused and a != b:
+            self.create_rectangle(left + self._wide(self.line.text[:a]), top, left + self._wide(self.line.text[:b]),
+                                  top + tall, fill="#a9dcec", outline="")
+        self.create_text(left, height // 2, text=self.line.text, font=self.spec, fill=INK, anchor="w")
+        if self._focused:
+            if self._caret:
+                self.create_rectangle(left + caret, top + 2, left + caret + 2, top + tall - 2, fill=INK, outline="")
+            self.create_rectangle(0, 0, width - 1, height - 1, outline=TEAL, width=1, fill="")
+
+    # ------------------------------------------------------------ focus
+    def _stop_blinking(self) -> None:
+        if self._blink is not None:
+            self.after_cancel(self._blink)
+            self._blink = None
+
+    def _focus_changed(self, on: bool) -> None:
+        self._stop_blinking()
+        self._focused = self._caret = on
+        if on:
+            self._blink = self.after(self.BLINK_MS, self._tick)
+        self._redraw()
+
+    def _tick(self) -> None:
+        self._caret = not self._caret
+        self._redraw()
+        self._blink = self.after(self.BLINK_MS, self._tick)
+
+    # ------------------------------------------------------------ keyboard and mouse
+    def _changed(self) -> str:
+        self._caret = True
+        self._redraw()
+        return "break"
+
+    def _key(self, e: tk.Event) -> Optional[str]:
+        if self.line.key(e.keysym, e.char, bool(e.state & 0x4), bool(e.state & 0x1)):
+            return self._changed()
+        return None
+
+    def _at(self, x: int) -> int:
+        target = x - self.EDGE + self._scroll
+        return min(range(len(self.line.text) + 1), key=lambda i: abs(self._wide(self.line.text[:i]) - target))
+
+    def _point(self, x: int, select: bool) -> str:
+        i = self._at(x)                     # before focusing, which may scroll
+        self.focus_set()
+        self.line.move(i, select)
+        return self._changed()
+
+    def _word_at(self, e: tk.Event) -> str:
+        i, text = self._at(e.x), self.line.text
+        start = text.rfind(" ", 0, i) + 1
+        end = text.find(" ", i)
+        self.line.move(start)
+        self.line.move(len(text) if end < 0 else end, True)
+        return self._changed()
+
+    def _copy(self, _event=None) -> str:
+        if self.line.selected():
+            self.clipboard_clear()
+            self.clipboard_append(self.line.selected())
+        return "break"
+
+    def _cut(self, _event=None) -> str:
+        if self.line.selected():
+            self._copy()
+            self.line.insert("")
+        return self._changed()
+
+    def _paste(self, _event=None) -> str:
+        try:
+            self.line.insert(self.clipboard_get())
+        except tk.TclError:
+            pass                            # nothing on the clipboard
+        return self._changed()
+
+    def _all(self, _event=None) -> str:
+        self.line.select_all()
+        return self._changed()
 
 
 class Caption(PictureCanvas):
@@ -528,7 +668,7 @@ class GameMenu(PictureCanvas):
         return (self._x0 + self._pad, ry + self.px(38), self._x1 - self._pad, ry + self.px(78))
 
     def _paint_field(self, i: int) -> None:
-        """The border of the text box, with the real entry inside it from the start. Tk clips what is typed."""
+        """The border of the text box, with the text box itself inside it."""
         x0, y0, x1, y1 = self._field_box(i)
         tag = self._tag(("row", i))
         self.create_rectangle(x0, y0, x1, y1, fill="#ffffff", outline="", tags=tag)
@@ -1096,9 +1236,7 @@ class AdvancedScreen(tk.Frame):
                                       "pre": s.include_prereleases, "keep": s.keep_vr_settings}
         self.menu = GameMenu(self, win.width, win.scale, "ADVANCED", header=win._draw_header)
         self.menu.pack()
-        self.entry = tk.Entry(self.menu, bg="#ffffff", fg=INK, insertbackground=INK, relief="flat", font=(FONT, -px(21)),
-                              highlightthickness=1, highlightbackground="#ffffff", highlightcolor=TEAL)
-        self.entry.insert(0, s.launch_options)
+        self.entry = TextBox(self.menu, (FONT, -px(21)), s.launch_options)
         self._checked = False       # CHECK UPDATES was pressed: the button shows the result
         self._render()
 
@@ -1167,8 +1305,7 @@ class AdvancedScreen(tk.Frame):
     def reset(self) -> None:
         """Put every option on this screen (not only the launch options) back to its default. SAVE keeps it."""
         d = Settings()
-        self.entry.delete(0, "end")
-        self.entry.insert(0, d.launch_options)
+        self.entry.set(d.launch_options)
         self.vals.update({"steam": d.launch_mode == "steam", "check": d.check_updates_on_start,
                           "pre": d.include_prereleases, "keep": d.keep_vr_settings})
         self._render()
