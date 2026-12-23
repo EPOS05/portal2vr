@@ -15,6 +15,8 @@ VignetteAfterPortal=1.0 # 0 = off, only matters with the portal tilt above
 SteadyGun=true # No gun bob or trailing
 GunEffectFix=true # Keeps the laser and gun effects attached to the gun
 GunCollision=true # Walls stop the gun in your hand
+PauseMenuVR=true # VR main and pause menus. false = Portal 2's own menus
+MenuDistance=1.3 # How far away the VR menu is, in metres (0.8 - 2.5)
 CrosshairSize=1.0 # Size of the aim dot, or of VR\crosshair.png if you put one there
 AimMode=2 # 0 = None, 1 = Dot where the shot lands, 2 = Laser beam
 AntiAliasing=0 # 0, 2, 4, 8

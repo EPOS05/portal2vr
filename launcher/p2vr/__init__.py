@@ -3,7 +3,7 @@
 """Portal 2 VR Complete - core package."""
 
 APP_NAME = "Portal 2 VR Complete"
-__version__ = "4.3.0"
+__version__ = "4.4.0"
 
 # The mod and the launcher live in one repository. Change this single line if the repository is ever renamed or moved;
 # the release API URL and the "project on GitHub" link are derived from it.

@@ -1,10 +1,13 @@
 // Self-checks for the platform independent parts:
-//   g++ -std=c++17 test_menu.cpp settings_panel.cpp canvas.cpp config_patch.cpp -o test_menu && ./test_menu
+//   g++ -std=c++17 test_menu.cpp settings_panel.cpp save_list.cpp canvas.cpp config_patch.cpp -o test_menu && ./test_menu
 #include "config_patch.h"
 #include "settings_panel.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 
 static int failures = 0;
@@ -17,6 +20,10 @@ struct Host : menu::SettingsHost
     double get(const std::string& k) override { return v.count(k) ? v[k] : 0; }
     void set(const std::string& k, double x) override { v[k] = x; }
     void action(const std::string& a) override { lastAction = a; }
+    std::vector<menu::SaveEntry> list;
+    std::vector<menu::SaveEntry> saves() override { return list; }
+    int chapters = 1;
+    int unlockedChapters() override { return chapters; }
 };
 
 static void click(menu::SettingsPanel& p, const menu::SettingsPanel::Hit& h)
@@ -24,6 +31,162 @@ static void click(menu::SettingsPanel& p, const menu::SettingsPanel::Hit& h)
     p.pointerMove(h.x + h.w / 2, h.y + h.h / 2);
     p.pointerDown();
     p.pointerUp();
+}
+
+// Moves onto row `r` and pulls the trigger.
+static void clickRow(menu::SettingsPanel& p, int r)
+{
+    p.pointerMove(400, 176.f + r * 64 + 30);
+    p.pointerDown();
+    p.pointerUp();
+}
+
+static void pauseMenuTests()
+{
+    using Panel = menu::SettingsPanel;
+    using Screen = Panel::Screen;
+    using Cue = Panel::Cue;
+    Host host;
+    for (int i = 0; i < 9; ++i) host.list.push_back({ "save" + std::to_string(i), "The Cold Boot", "today" });
+    Panel p(&host);
+    p.openPauseMenu();
+    p.update();
+    CHECK(p.screen() == Screen::Home && p.takeCue() == Cue::Accept);
+    CHECK(p.layer(Panel::kLayerRow0 + 6).visible && !p.layer(Panel::kLayerRow0 + 7).visible);
+    CHECK(!p.layer(Panel::kLayerTabs).visible);
+    CHECK(!p.back());                                                   // nothing above: the caller resumes
+
+    p.pointerMove(400, 200);
+    CHECK(p.takeCue() == Cue::Focus);
+    p.pointerMove(405, 201);
+    CHECK(p.takeCue() == Cue::None);                                    // same row: no second tick
+    clickRow(p, 0);
+    CHECK(host.lastAction == "resume");
+    clickRow(p, 1);
+    CHECK(host.lastAction == "save" && p.screen() == Screen::Home);
+    clickRow(p, 3);
+    CHECK(host.lastAction == "recenter" && p.screen() == Screen::Home);
+    clickRow(p, 5);
+    CHECK(host.lastAction == "classic");
+
+    clickRow(p, 2);                                                     // load game: 6 saves and "older"
+    CHECK(p.screen() == Screen::Load && p.pages()[0].items.size() == 7);
+    clickRow(p, 0);
+    CHECK(host.lastAction == "load:save0");
+    clickRow(p, 6);
+    CHECK(p.pages()[0].items.size() == 3);
+    clickRow(p, 2);
+    CHECK(host.lastAction == "load:save8");
+    CHECK(p.back() && p.screen() == Screen::Load && p.pages()[0].items.size() == 7);
+    CHECK(p.takeCue() == Cue::Back);
+    CHECK(p.back() && p.screen() == Screen::Home);
+
+    host.list.clear();
+    clickRow(p, 2);
+    CHECK(p.pages()[0].items.size() == 1);
+    host.lastAction.clear();
+    clickRow(p, 0);                                                     // "No saved games" is only text
+    CHECK(host.lastAction.empty());
+    p.update();
+    CHECK(!p.layer(Panel::kLayerHotRow0).visible);
+    p.back();
+
+    clickRow(p, 4);                                                     // VR settings, then BACK returns here
+    CHECK(p.screen() == Screen::Settings && p.pages().size() == 4);
+    p.update();
+    CHECK(p.layer(Panel::kLayerTabs).visible);
+    host.lastAction.clear();
+    for (auto& h : p.hits()) if (h.type == Panel::Hit::Close) { click(p, h); break; }
+    CHECK(p.screen() == Screen::Home && host.lastAction.empty());
+
+    clickRow(p, 6);                                                     // exit asks first
+    CHECK(p.screen() == Screen::ConfirmExit && host.lastAction.empty());
+    for (auto& h : p.hits()) if (h.type == Panel::Hit::Confirm) { click(p, h); break; }
+    CHECK(host.lastAction == "exit");
+
+    p.openSettings();                                                   // on its own, BACK closes the panel
+    CHECK(p.screen() == Screen::Settings && !p.back());
+    host.lastAction.clear();
+    for (auto& h : p.hits()) if (h.type == Panel::Hit::Close) { click(p, h); break; }
+    CHECK(host.lastAction == "close");
+}
+
+static void mainMenuTests()
+{
+    using Panel = menu::SettingsPanel;
+    using Screen = Panel::Screen;
+    Host host;
+    for (int i = 0; i < 3; ++i) host.list.push_back({ "save" + std::to_string(i), "The Cold Boot", "today" });
+    host.chapters = 9;
+    Panel p(&host);
+    p.openMainMenu();
+    p.update();
+    CHECK(p.screen() == Screen::Main && p.pages()[0].items.size() == 6);
+    CHECK(!p.layer(Panel::kLayerTabs).visible && !p.back());
+    clickRow(p, 0);
+    CHECK(host.lastAction == "load:save0");                             // Continue = newest save
+
+    clickRow(p, 1);                                                     // new game: 6 chapters and "more"
+    CHECK(p.screen() == Screen::NewGame && p.pages()[0].items.size() == 7);
+    clickRow(p, 0);
+    CHECK(host.lastAction == "map:sp_a1_intro1");
+    clickRow(p, 6);
+    CHECK(p.pages()[0].items.size() == 3);
+    clickRow(p, 2);
+    CHECK(host.lastAction == "map:sp_a4_finale1");
+    CHECK(p.back() && p.pages()[0].items.size() == 7);
+    CHECK(p.back() && p.screen() == Screen::Main);
+
+    clickRow(p, 3);                                                     // VR settings and BACK
+    CHECK(p.screen() == Screen::Settings);
+    p.update();
+    CHECK(!p.hasPrevious() && !p.layer(Panel::kLayerPrevious).visible);   // nothing stands to the left
+    CHECK(p.back() && p.screen() == Screen::Main);
+    clickRow(p, 4);
+    CHECK(host.lastAction == "classic");
+    host.lastAction.clear();
+    clickRow(p, 5);                                                     // quit asks first
+    CHECK(p.screen() == Screen::ConfirmQuit && host.lastAction.empty());
+    for (auto& h : p.hits()) if (h.type == Panel::Hit::Confirm) { click(p, h); break; }
+    CHECK(host.lastAction == "quit");
+
+    host.list.clear();
+    host.chapters = 1;
+    p.openMainMenu();
+    CHECK(p.pages()[0].items.size() == 5);                              // nothing to continue
+    clickRow(p, 0);
+    CHECK(p.screen() == Screen::NewGame && p.pages()[0].items.size() == 1);
+}
+
+static void saveListTests()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "p2vr_save_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "12345");
+    auto write = [&](const char* name, const char* map) {
+        std::string bytes(20 + 8 + 200, '\0');
+        std::memcpy(&bytes[0], "JSAV", 4);
+        bytes[16] = 8;                                      // token table size
+        std::memcpy(&bytes[20 + 8 + 12], map, std::strlen(map));
+        std::ofstream(dir / "12345" / name, std::ios::binary) << bytes;
+    };
+    write("autosave.sav", "sp_a2_intro");
+    write("1700000000.sav", "my_workshop_map");
+    write("bad name.sav", "sp_a1_intro1");
+    std::ofstream(dir / "12345" / "broken.sav") << "not a save";
+    const auto saves = menu::listSaves(dir.string());
+    CHECK(saves.size() == 2);
+    for (const auto& s : saves)
+        CHECK(s.name == "autosave" ? s.title == "The Cold Boot" && s.detail.rfind("auto", 0) == 0
+                                   : s.title == "my_workshop_map");
+    CHECK(menu::listSaves((dir / "missing").string()).empty());
+    CHECK(menu::unlockedChapters((dir / "missing").string(), dir.string()) == 2);        // a save in chapter 2
+    std::ofstream(dir / "config.cfg") << "sv_unlockedchapters \"5\"\n";
+    CHECK(menu::unlockedChapters((dir / "config.cfg").string(), dir.string()) == 5);
+    CHECK(menu::unlockedChapters("", (dir / "missing").string()) == 1);
+    CHECK(!menu::safeSaveName("a;quit") && !menu::safeSaveName(""));
+    fs::remove_all(dir);
 }
 
 int main()
@@ -61,7 +224,7 @@ int main()
     auto first = changedLayers();
     CHECK(has(first, Panel::kLayerBase) && has(first, Panel::kLayerTabs));      // everything is drawn the first time
     CHECK(p.layer(Panel::kLayerBase).visible && p.layer(Panel::kLayerRow0).visible);
-    CHECK(!p.layer(Panel::kLayerRow0 + 6).visible);                             // page 0 has 6 rows
+    CHECK(!p.layer(Panel::kLayerRow0 + 7).visible);                             // page 0 has 7 rows
     CHECK(has(first, Panel::kLayerHotRow0 + 3) && has(first, Panel::kLayerHint0 + Panel::kMaxRows));   // pointed-at looks are ready before they are needed
     CHECK(changedLayers().empty());                                             // nothing changed -> nothing to upload
 
@@ -147,7 +310,7 @@ int main()
     click(p, find(menu::SettingsPanel::Hit::Toggle, 0));
     CHECK(host.v["SnapTurning"] == 0.0);
 
-    p.pointerMove(find(menu::SettingsPanel::Hit::Plus, 1).x + 5, find(menu::SettingsPanel::Hit::Plus, 1).y + 5);
+    p.pointerMove(find(menu::SettingsPanel::Hit::Plus, 1).x + 5, find(menu::SettingsPanel::Hit::Plus, 1).y + 30);    // well inside the row
     p.pointerDown();                                        // steps on press ...
     CHECK(host.v["SnapTurnAngle"] == 50);
     p.tick(0.0);
@@ -183,7 +346,7 @@ int main()
         auto ch = changedLayers();
         CHECK(has(ch, Panel::kLayerTabs) && has(ch, Panel::kLayerRow0) && !has(ch, Panel::kLayerBase));   // base is never re-sent
         CHECK(p.layer(Panel::kLayerHotTab0 + 1).canvas.width() > 1);
-        CHECK(p.layer(Panel::kLayerRow0 + 5).visible && !p.layer(Panel::kLayerRow0 + 6).visible);
+        CHECK(p.layer(Panel::kLayerRow0 + 4).visible && !p.layer(Panel::kLayerRow0 + 5).visible);
     }
     host.v["AimMode"] = 2;
     click(p, find(menu::SettingsPanel::Hit::Plus, 1));              // arrows walk through the options and wrap
@@ -194,8 +357,6 @@ int main()
     CHECK(host.v["AimMode"] == 1);
     click(p, find(menu::SettingsPanel::Hit::Plus, 1));
     host.v["AimMode"] = 2;
-    click(p, find(menu::SettingsPanel::Hit::Button, 2));
-    CHECK(host.lastAction == "recenter");
     host.v["LeftHanded"] = 1;
     for (auto& h : p.hits()) if (h.type == menu::SettingsPanel::Hit::ResetPage) { click(p, h); break; }
     CHECK(host.v["LeftHanded"] == 0 && host.v["AimMode"] == 2);
@@ -211,7 +372,7 @@ int main()
     // Redrawing something that did not change must not cost an upload (USE DEFAULTS on defaults, reopening the panel).
     {
         p.setPage(0);
-        host.v["SnapTurning"] = 0; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1; host.v["VignetteWalking"] = 0; host.v["VignetteAfterPortal"] = 1;
+        host.v["SnapTurning"] = 0; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1; host.v["VignetteWalking"] = 0; host.v["VignetteAfterPortal"] = 1; host.v["MenuDistance"] = 1.3;
         p.invalidate(); changedLayers();
         for (auto& h : p.hits()) if (h.type == menu::SettingsPanel::Hit::ResetPage) { click(p, h); break; }
         CHECK(changedLayers().empty());
@@ -273,8 +434,43 @@ int main()
         changedLayers();
     }
 
+    pauseMenuTests();
+
+    mainMenuTests();
+    {
+        Host h2;
+        Panel q(&h2);
+        q.openPauseMenu();
+        q.update();
+        CHECK(!q.hasPrevious() && !q.layer(Panel::kLayerPrevious).visible);
+        const float y = q.layer(Panel::kLayerRow0 + 4).y + 20;         // VR settings
+        q.pointerMove(400, y); q.pointerDown(); q.pointerUp();
+        q.update();
+        CHECK(q.screen() == Panel::Screen::Settings && q.hasPrevious() && q.navigationDirection() == 1);
+        CHECK(q.layer(Panel::kLayerPrevious).visible && q.layer(Panel::kLayerPrevious).pixels);
+        const int seen = q.navigation();
+        q.setPage(2);                                                  // a tab is not another screen
+        CHECK(q.navigation() == seen);
+        CHECK(q.back() && q.navigationDirection() == -1 && !q.hasPrevious());
+        CHECK(!q.back());                                              // first screen: the caller closes the menu
+        // trembling on the line between two rows keeps the one that is lit
+        q.update();
+        const float top = q.layer(Panel::kLayerRow0 + 1).y;
+        q.pointerMove(400, top + 30);
+        for (float wobble : { 62.f, 66.f, 58.f, 70.f, -6.f, 72.f })
+        {
+            q.pointerMove(400, top + wobble);
+            q.update();
+            CHECK(q.layer(Panel::kLayerHotRow0 + 1).visible);
+        }
+        q.pointerMove(400, top + 90);                                  // clearly on the next one
+        q.update();
+        CHECK(q.layer(Panel::kLayerHotRow0 + 2).visible && !q.layer(Panel::kLayerHotRow0 + 1).visible);
+    }
+    saveListTests();
+
     // The panel is never bigger than the layers it has room for.
-    CHECK(Panel::kLayerCount == 33);
+    CHECK(Panel::kLayerCount == 34);
 
     std::printf(failures ? "%d FAILED\n" : "all menu tests passed\n", failures);
     return failures ? 1 : 0;

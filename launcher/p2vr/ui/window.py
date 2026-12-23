@@ -11,6 +11,7 @@ All logic lives in LauncherCore; this file only shows its state and forwards cli
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import time
 import tkinter as tk
@@ -48,18 +49,18 @@ MARQUEE_MS = 110       # speed of long values scrolling while pointed at
 
 
 def _load_fonts() -> str:
-    """The game's menu font look (Barlow Semi Condensed, bundled, OFL). Falls back to the system font."""
+    """The game's menu font look (Barlow Condensed, bundled, OFL). Falls back to the system font."""
     fallback = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
     if os.name != "nt":
-        return "Barlow Semi Condensed"        # used if the user installed it; Tk falls back by itself otherwise
+        return "Barlow Condensed"             # used if the user installed it; Tk falls back by itself otherwise
     try:
         gdi = ctypes.windll.gdi32                                    # type: ignore[attr-defined]
         added = 0
         for name in ("Regular", "Bold"):
-            f = paths.resource("assets", "fonts", f"BarlowSemiCondensed-{name}.ttf")
+            f = paths.resource("assets", "fonts", f"BarlowCondensed-{name}.ttf")
             if f.is_file():
                 added += gdi.AddFontResourceExW(str(f), 0x10, 0)      # FR_PRIVATE: only for this process
-        return "Barlow Semi Condensed" if added else fallback
+        return "Barlow Condensed" if added else fallback
     except Exception:
         return fallback
 
@@ -85,6 +86,51 @@ def mix(a: str, b: str, t: float) -> str:
     ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
     cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(ca, cb))
+
+
+# ------------------------------------------------------------------ the plate
+def plate_ppm(w: int, h: int, tab_w: int, tab_h: int, depth: float, grid: int) -> bytes:
+    """The dialog plate of the game's menus as a PPM picture: a title tab and body in one piece, light in the middle,
+    shading softly towards its outline, with a faint grid. Rows that look alike are worked out once."""
+    def keep(away: float, strength: float = 0.4) -> float:        # what an edge `away` pixels off leaves of the light
+        s = 1.0 - away / depth
+        return 1.0 - strength * s * s if s > 0 else 1.0
+
+    def grey(v: int) -> bytes:
+        return bytes((v, v + 1, v + 2))
+
+    across = [keep(x + 0.5) * keep(w - x - 0.5) for x in range(w)]
+    outside, rim = bytes.fromhex(BG[1:]), bytes.fromhex("767778")
+    cache: Dict[Tuple[int, bool], bytes] = {}
+    out = [b"P6 %d %d 255\n" % (w, h)]
+    for y in range(h):
+        line_y = y % grid == grid - 1
+        near = y < max(tab_h + depth, depth) or y > h - depth - 1
+        key = (y if near else -1, line_y)
+        if key not in cache:
+            py, down = y + 0.5, keep(h - y - 0.5)
+            row = bytearray()
+            for x in range(w):
+                px = x + 0.5
+                if y < tab_h and x >= tab_w:
+                    row += outside
+                    continue
+                if x < 2 or x >= w - 2 or y >= h - 2 or (y < 2) or (y < tab_h and x >= tab_w - 2) \
+                        or (tab_h <= y < tab_h + 2 and x >= tab_w):
+                    row += rim
+                    continue
+                top = math.hypot(max(0.0, px - tab_w), py)                  # distances change smoothly, so the
+                step = min(math.hypot(px - tab_w, max(0.0, py - tab_h)),    # shading has no seam at the tab
+                           math.hypot(max(0.0, tab_w - px), py - tab_h))
+                light = across[x] * down * keep(top) * keep(step, 0.18)
+                v = max(132, round(8 + 211 * light)) - (11 if line_y or x % grid == grid - 1 else 0)
+                row += grey(v)
+            cache[key] = bytes(row)
+        out.append(cache[key])
+    return b"".join(out)
+
+
+_PLATES: Dict[Tuple[int, int, int, int, int, int], bytes] = {}      # shared by every window and dialog
 
 
 # ------------------------------------------------------------------ the menu canvas
@@ -141,18 +187,19 @@ class GameMenu(tk.Canvas):
         self._mq_job = None
         self._down: Optional[Tuple] = None
         self._struct: object = None
+        self._plates: Dict[Tuple[int, int, int, int], tk.PhotoImage] = {}
         self._rsig: List[object] = []
         self._bsig: Dict[Tuple, object] = {}
         self._placed: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
         self._height = 0
 
         px = self.px
-        self.f_row = tkfont.Font(family=FONT, size=-px(23))
-        self.f_bold = tkfont.Font(family=FONT, size=-px(23), weight="bold")
-        self.f_title = tkfont.Font(family=FONT, size=-px(34), weight="bold")
-        self.f_play = tkfont.Font(family=FONT, size=-px(30), weight="bold")
-        self.f_btn = tkfont.Font(family=FONT, size=-px(18), weight="bold")
-        self.f_small = tkfont.Font(family=FONT, size=-px(17))
+        self.f_row = tkfont.Font(family=FONT, size=-px(25))
+        self.f_bold = tkfont.Font(family=FONT, size=-px(25), weight="bold")
+        self.f_title = tkfont.Font(family=FONT, size=-px(42), weight="bold")
+        self.f_play = tkfont.Font(family=FONT, size=-px(34), weight="bold")
+        self.f_btn = tkfont.Font(family=FONT, size=-px(21), weight="bold")
+        self.f_small = tkfont.Font(family=FONT, size=-px(19))
 
         self.bind("<Motion>", self._motion)
         self.bind("<Leave>", lambda e: (self._set_hot(None), self._set_marquee_row(None)))
@@ -214,19 +261,15 @@ class GameMenu(tk.Canvas):
         return None
 
     # ------------------------------------------------------------ drawing
-    def _panel(self, x0: int, y0: int, x1: int, y1: int) -> None:
-        """A game panel: light grey, a faint 150 px grid, shaded towards its edges."""
-        px = self.px
-        self.create_rectangle(x0, y0, x1, y1, fill=PANEL, outline="")
-        g = px(150)
-        for gx in range(x0 + g, x1 - 1, g):
-            self.create_line(gx, y0, gx, y1, fill=GRID)
-        for gy in range(y0 + g, y1 - 1, g):
-            self.create_line(x0, gy, x1, gy, fill=GRID)
-        depth = px(20)
-        for i in range(depth):
-            t = 1 - i / depth
-            self.create_rectangle(x0 + i, y0 + i, x1 - i - 1, y1 - i - 1, outline=mix(PANEL, "#000000", 0.30 * t * t), fill="")
+    def _panel(self, x0: int, y0: int, x1: int, y1: int, tab_w: int, tab_h: int) -> None:
+        """The plate with its title tab. Each size is kept once made."""
+        key = (x1 - x0, y1 - y0, tab_w, tab_h)
+        if key not in self._plates:
+            spec = key + (self.px(80), self.px(90))
+            if spec not in _PLATES:
+                _PLATES[spec] = plate_ppm(*spec)
+            self._plates[key] = tk.PhotoImage(master=self, data=_PLATES[spec], format="PPM")
+        self.create_image(x0, y0, image=self._plates[key], anchor="nw")
 
     def _arrow(self, cx: int, cy: int, right: bool, color: str, tag: str) -> None:
         s = self.px(8)
@@ -260,9 +303,14 @@ class GameMenu(tk.Canvas):
             top, bot, ink = "#f6f7f8", "#cecfd2", INK
         else:
             top, bot, ink = "#d6d8da", "#a8aaac", INK
-        for j in range(max(1, h)):
-            self.create_line(x, y + j, x + w, y + j, fill=mix(top, bot, j / max(1, h)), tags=tag)
-        self.create_rectangle(x, y, x + w, y + h, outline="#343638", width=2, fill="", tags=tag)
+        flat = mix(top, bot, 0.5)
+        self.create_rectangle(x, y, x + w, y + h, fill=flat, outline="", tags=tag)
+        depth = self.px(9)                                          # the same soft edge as the plate
+        for i in range(depth):
+            t = 1 - i / depth
+            self.create_rectangle(x + i, y + i, x + w - i, y + h - i, outline=mix(flat, "#000000", 0.28 * t * t),
+                                  fill="", tags=tag)
+        self.create_rectangle(x, y, x + w, y + h, outline="#46484a", width=2, fill="", tags=tag)
         self.create_text(x + w // 2, y + h // 2, text=text, font=self.f_btn, fill=ink, tags=tag)
 
     def _paint_row(self, i: int) -> None:
@@ -279,20 +327,24 @@ class GameMenu(tk.Canvas):
 
         if r.kind == "play":
             if not r.enabled:
-                bg, fg = "#a9acaf", "#e2e4e5"
+                bg, fg = "#b9bbbd", "#7c8084"            # greyed out, like the small buttons
             else:
                 bg, fg = (BAR_HOT if hot else BAR), WHITE
-            self.create_rectangle(x0, ry, x1, ry + h, fill=bg, outline="", tags=tag)
-            if r.enabled:
-                self.create_rectangle(x0, ry, x0 + px(6), ry + h, fill=TEAL, outline="", tags=tag)
+            inset = px(12)                                          # clear of the plate's shaded edge
+            left, right = x0 + inset, x1 - inset
+            self.create_rectangle(left, ry, right, ry + h, fill=bg, outline="", tags=tag)
+            for d in range(px(12)):                                 # depth: the soft edge of the small buttons
+                t = 1 - d / px(12)
+                self.create_rectangle(left + d, ry + d, right - d - 1, ry + h - d - 1,
+                                      outline=mix(bg, "#000000", (0.5 if r.enabled else 0.28) * t * t), fill="", tags=tag)
+            self.create_rectangle(left, ry, right, ry + h, outline="#343638", width=2, fill="", tags=tag)
+            self.create_rectangle(left + 2, ry + 2, left + px(7), ry + h - 1,
+                                  fill=TEAL if r.enabled else "#939597", outline="", tags=tag)
             self.create_text(x0 + pad + px(8), cy, text=r.label, font=self.f_play, fill=fg, anchor="w", tags=tag)
-            self._arrow(right - px(6), cy, True, fg, tag)
             return
 
         if hot:
-            self.create_rectangle(x0, ry, x1, ry + h, fill=BAR, outline="", tags=tag)
-        elif i < len(self.rows) - 1 and self.rows[i + 1].kind != "play":
-            self.create_line(x0, ry + h - 1, x1, ry + h - 1, fill=mix(PANEL, "#000000", 0.09), tags=tag)
+            self.create_rectangle(x0 + px(3), ry, x1 - px(3), ry + h, fill=BAR, outline="", tags=tag)
         ink = WHITE if hot else (INK if r.enabled else "#9a9ea2")
 
         if r.kind == "entry":
@@ -348,8 +400,8 @@ class GameMenu(tk.Canvas):
             y = self.header(self, margin)
 
         # title tab on top of the panel
-        tab_h = px(52)
-        tab_w = self.f_title.measure(self.title) + px(40)
+        tab_h = px(68)
+        tab_w = max(px(220), self.f_title.measure(self.title) + px(48))
         x0, x1 = margin, self.W - margin
         panel_y0 = y + tab_h
         self._x0, self._x1, self._pad = x0, x1, pad
@@ -357,9 +409,8 @@ class GameMenu(tk.Canvas):
         heights = [px(96) if r.kind == "entry" else px(70) if r.kind == "play" else px(50) for r in self.rows]
         panel_y1 = panel_y0 + sum(heights) + px(20)
 
-        self._panel(x0, panel_y0, x1, panel_y1)
-        self._panel(x0, y, x0 + tab_w, panel_y0 + 1)
-        self.create_text(x0 + px(20), y + tab_h // 2 + px(1), text=self.title, font=self.f_title, fill=INK, anchor="w")
+        self._panel(x0, y, x1, panel_y1, min(tab_w, x1 - x0), tab_h)
+        self.create_text(x0 + px(20), y + tab_h // 2 + px(3), text=self.title, font=self.f_title, fill=INK, anchor="w")
 
         # geometry of rows and their buttons (and where the entry widgets go)
         wanted: Dict[tk.Widget, Tuple[int, int, int, int]] = {}
@@ -553,7 +604,7 @@ class LauncherWindow:
         self.bar.pack(fill="x", padx=self.pad, pady=(px(8), 0))
 
         tk.Label(root, text="VR SETTINGS ARE IN THE GAME", bg=BG, fg=TEXT, font=(FONT, -px(18), "bold")).pack(anchor="w", padx=self.pad, pady=(px(20), 0))
-        tk.Label(root, text="Open Portal 2's pause menu in VR and point at the VR SETTINGS tab that appears next to it.",
+        tk.Label(root, text="Open the pause menu (or the main menu) in VR and choose VR settings.",
                  bg=BG, fg=MUTED, font=(FONT, -px(17)), wraplength=self.width - 2 * self.pad, justify="left",
                  anchor="w").pack(fill="x", padx=self.pad, pady=(px(2), 0))
 

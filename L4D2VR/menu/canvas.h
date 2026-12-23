@@ -4,6 +4,7 @@
 // free of Windows headers means the exact same code runs (and is unit-tested / previewed) on any machine.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -63,6 +64,31 @@ public:
     size_t byteSize() const { return px_.size(); }
 
     void clear(Color c);
+    // Draws an RGBA picture stretched into the given rectangle (canvas coordinates).
+    void picture(const uint8_t* rgba, int sw, int sh, int x, int y, int w, int h)
+    {
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i)
+            {
+                const uint8_t* p = rgba + ((size_t)(j * sh / h) * sw + i * sw / w) * 4;
+                set(x + i, y + j, Color{ p[0], p[1], p[2], 255 });
+            }
+    }
+
+    // For pictures painted pixel by pixel: no blending, no anti-aliasing, the canvas's own coordinates.
+    void set(int x, int y, Color c)
+    {
+        if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
+        uint8_t* p = &px_[((size_t)y * w_ + x) * 4];
+        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = c.a;
+    }
+    // Replaces the top left of this canvas with `src`, as fast as memory can be copied.
+    void paste(const Canvas& src)
+    {
+        const int w = src.w_ < w_ ? src.w_ : w_, h = src.h_ < h_ ? src.h_ : h_;
+        for (int y = 0; y < h; ++y)
+            std::memcpy(&px_[(size_t)y * w_ * 4], &src.px_[(size_t)y * src.w_ * 4], (size_t)w * 4);
+    }
 
     // Everything drawn after this is shifted by (-ox, -oy), so a small canvas can show one slice of a bigger layout
     // while the drawing code keeps using the big layout's coordinates.

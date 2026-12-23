@@ -94,6 +94,11 @@
 			"type": "boolean"
 		},
 		{
+			"name": "/actions/main/in/MenuClick",
+			"type": "boolean",
+			"requirement": "optional"
+		},
+		{
 			"name": "/actions/main/in/MenuSelect",
 			"type": "boolean"
 		},
@@ -165,6 +170,7 @@
 			"/actions/main/in/Crouch" : "Crouch",
 			"/actions/main/in/Flashlight" : "Flashlight",
 			"/actions/main/in/ActivateVR" : "Activate VR",
+			"/actions/main/in/MenuClick" : "Menu Click",
 			"/actions/main/in/MenuSelect" : "Menu Select",
 			"/actions/main/in/MenuBack" : "Menu Back",
 			"/actions/main/in/MenuUp" : "Menu Up",

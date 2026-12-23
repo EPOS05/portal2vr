@@ -534,6 +534,8 @@
     <ClCompile Include="menu\canvas.cpp" />
     <ClCompile Include="menu\config_patch.cpp" />
     <ClCompile Include="menu\settings_panel.cpp" />
+    <ClCompile Include="menu\save_list.cpp" />
+    <ClCompile Include="vgui_abi.cpp" />
     <ClCompile Include="..\thirdparty\minhook\src\buffer.c" />
     <ClCompile Include="..\thirdparty\minhook\src\hook.c" />
     <ClCompile Include="..\thirdparty\minhook\src\trampoline.c" />

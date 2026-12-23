@@ -99,6 +99,7 @@ VR::VR(Game *game)
     m_Overlay->SetOverlayMouseScale(m_MainMenuHandle, &mouseScaleMenu);
 
     InitSettingsPanel();
+    m_Vgui.Init(m_Game->m_VguiSurface, m_Game->GetInterface("vgui2.dll", "VGUI_Panel009"));
 
     UpdatePosesAndActions();
 
@@ -141,6 +142,7 @@ int VR::SetActionManifest(const char *fileName)
     m_Input->GetActionHandle("/actions/main/in/Scoreboard", &m_Scoreboard);
     m_Input->GetActionHandle("/actions/main/in/ShowHUD", &m_ShowHUD);
     m_Input->GetActionHandle("/actions/main/in/Pause", &m_Pause);
+    m_Input->GetActionHandle("/actions/main/in/MenuClick", &m_MenuClick);
 
     m_Input->GetActionSetHandle("/actions/main", &m_ActionSet);
     m_ActiveActionSet = {};
@@ -211,6 +213,7 @@ void VR::Update()
     UpdateTracking();
 
     const bool menuOpen = m_Game->m_VguiSurface->IsCursorVisible();
+    ObserveMenus();
     if (menuOpen) {
         HideVignette();
         HideAimDot();
@@ -265,8 +268,17 @@ void VR::SubmitVRTextures()
         if (!m_BlankTexture)
             CreateVRTextures();
 
-        if (!vr::VROverlay()->IsOverlayVisible(m_MainMenuHandle))
+        if (m_VrMenu != GameMenu::Main && !vr::VROverlay()->IsOverlayVisible(m_MainMenuHandle))
             RepositionOverlays();
+
+        // The VR main menu stands in for the game's: its flat picture stays hidden, the headset gets black.
+        if (m_VrMenu == GameMenu::Main)
+        {
+            vr::VROverlay()->HideOverlay(m_MainMenuHandle);
+            vr::VRCompositor()->Submit(vr::Eye_Left, &m_VKBlankTexture.m_VRTexture, NULL, vr::Submit_Default);
+            vr::VRCompositor()->Submit(vr::Eye_Right, &m_VKBlankTexture.m_VRTexture, NULL, vr::Submit_Default);
+            return;
+        }
 
         vr::VRTextureBounds_t bounds{ 0, 0, 1, 1 };
         if (m_Game->m_EngineClient->IsInGame())
@@ -866,6 +878,37 @@ vr::HmdMatrix34_t VR::GetControllerTipMatrix(vr::ETrackedControllerRole controll
     return identity;
 }
 
+// Where a controller points: the same ray SteamVR's own laser would use.
+bool VR::ControllerRay(vr::ETrackedControllerRole role, float origin[3], float direction[3])
+{
+    const vr::TrackedDeviceIndex_t device = m_System->GetTrackedDeviceIndexForControllerRole(role);
+    if (device == vr::k_unTrackedDeviceIndexInvalid || !m_Poses[device].bPoseIsValid)
+        return false;
+
+    VMatrix controller = VMatrixFromHmdMatrix(m_Poses[device].mDeviceToAbsoluteTracking);
+    VMatrix tip = VMatrixFromHmdMatrix(GetControllerTipMatrix(role));
+    tip.MatrixMul(controller, controller);
+    for (int i = 0; i < 3; ++i)
+    {
+        origin[i] = controller.m[3][i];
+        direction[i] = -controller.m[2][i];
+    }
+    return true;
+}
+
+// The trigger of one hand (0 left, 1 right) on a menu. The right hand can also use A.
+bool VR::TriggerHeld(int hand)
+{
+    vr::VRInputValueHandle_t source = vr::k_ulInvalidInputValueHandle;
+    m_Input->GetInputSourceHandle(hand ? "/user/hand/right" : "/user/hand/left", &source);
+    auto held = [&](vr::VRActionHandle_t action) {
+        vr::InputDigitalActionData_t data;
+        return m_Input->GetDigitalActionData(action, &data, sizeof(data), source) == vr::VRInputError_None && data.bState;
+    };
+    // the game's own trigger actions too, for custom bindings that do not know "Menu Click" yet
+    return held(m_MenuClick) || (hand && (held(m_ActionPrimaryAttack) || held(m_MenuSelect)));
+}
+
 bool VR::CheckOverlayIntersectionForController(vr::VROverlayHandle_t overlayHandle, vr::ETrackedControllerRole controllerRole)
 {
     vr::TrackedDeviceIndex_t deviceIndex = m_System->GetTrackedDeviceIndexForControllerRole(controllerRole);
@@ -983,7 +1026,9 @@ void VR::UpdateTracking()
 
     // HMD tracking
     Vector hmdPosLocal = m_HmdPose.TrackedDevicePos;
-    if (IsRoomScaleDriving())
+    // Not while the VR pause menu is up: the player cannot move then, so re-centring would drag the paused world
+    // along with your head.
+    if (IsRoomScaleDriving() && m_VrMenu != GameMenu::Pause)
     {
         m_Center.x = hmdPosLocal.x;
         m_Center.y = hmdPosLocal.y;
@@ -1602,7 +1647,16 @@ Vector VR::GetHeadOffset() const
 
     // While room-scale moves the player, the horizontal part is already in the player's position.
     if (IsRoomScaleDriving())
-        return Vector(m_RoomScaleLeftover.x, m_RoomScaleLeftover.y, m_HmdPosRelative.z);
+    {
+        Vector offset(m_RoomScaleLeftover.x, m_RoomScaleLeftover.y, m_HmdPosRelative.z);
+        // Paused, walking does not move the player, so the view follows the head from where it was.
+        if (m_VrMenu == GameMenu::Pause)
+        {
+            offset.x += m_HmdPosRelative.x - m_PauseHeadAnchor.x;
+            offset.y += m_HmdPosRelative.y - m_PauseHeadAnchor.y;
+        }
+        return offset;
+    }
 
     return m_HmdPosRelative;
 }
@@ -2256,6 +2310,8 @@ void VR::ParseConfigFile()
     parseOptional("SteadyGun", m_SteadyGun, true);
     parseOptional("GunEffectFix", m_GunEffectFix, true);
     parseOptional("GunCollision", m_GunCollision, true);
+    parseOptional("PauseMenuVR", m_PauseMenuVR, true);
+    parseOptional("MenuDistance", m_MenuDistance, 1.3f);
     parseOptional("CrosshairSize", m_CrosshairSize, 1.0f);
 }
 

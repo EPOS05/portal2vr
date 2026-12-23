@@ -11,7 +11,7 @@ Portal 2 VR Complete picks up where [Gistix/portal2vr](https://github.com/Gistix
 | Room-scale | Reworked: walk in your room with wall collision |
 | Portals | Peek, shoot and walk through them with your own movement |
 | Aiming | Portal gun fitted to your hand, laser or aim dot, the gun stops at walls |
-| Menus | A VR SETTINGS panel next to the pause menu |
+| Menus | VR main menu and pause menu in Portal 2's style, with its menu video, sounds and tile transition, and VR settings in them |
 | Comfort | Turning and comfort vignettes, steady gun |
 | Setup | A launcher that installs, updates, switches off and removes the mod |
 
@@ -32,7 +32,16 @@ place: the **mod** (C++), the **launcher** that installs and starts it (Python),
 
 <p align="center"><img src="imgs/launcher.png" width="480" alt="The Portal 2 VR Complete launcher"></p>
 
-**The VR SETTINGS menu** opens next to Portal 2's own pause menu, so you can change comfort, controls, weapon and visual
+**The VR menus** take the place of Portal 2's main menu and pause screen. They hang within easy reach in front of you and use
+the game's own menu sounds. Behind the main menu plays the same video as on the flat screen, so it fits the music, and while
+you pause the level stays around you. Going from the main menu to another screen and back, tiles turn over as they do in
+Portal 2.
+
+<p align="center"><img src="imgs/main-menu.png" width="800" alt="The VR main menu and its new game screen"></p>
+
+<p align="center"><img src="imgs/pause-menu.png" width="800" alt="The VR pause menu and its load game screen"></p>
+
+**VR SETTINGS** is part of both, so you can change comfort, controls, weapon and visual
 options without leaving the game. Its four pages are shown here.
 
 <p align="center"><img src="imgs/vr-settings.png" width="800" alt="The four pages of the in-game VR SETTINGS panel"></p>
@@ -49,11 +58,11 @@ options without leaving the game. Its four pages are shown here.
   (the view turns with the exit portal)
 * With your head through a portal, you can look back and see your body standing where you really are
 * Workshop content
-* VR settings inside the game's own pause menu (see below)
+* VR main and pause menus with new game, save, load and VR settings (see below)
 
 ## Things that need fixing
 * Use the game's own haptic feedback
-* In-game UI and pause menu are still flat (not a VR-native UI)
+* Portal 2's other screens (co-op, community test chambers, options, add-ons) are still flat; the VR menus open them
 * CPU is underutilized
 
 ## How to use
@@ -104,21 +113,67 @@ These options are in `VR/config.txt`:
 | `GunEffectFix` | Keeps the laser and gun effects attached to the gun |
 | `GunCollision` | Walls stop the gun in your hand; its laser and shots move with it (on by default) |
 | `SteadyGun` | Keeps the gun still in your hand: no bob while walking, no trailing behind turns (on by default) |
+| `PauseMenuVR` | The VR main and pause menus instead of Portal 2's (on by default) |
+| `MenuDistance` | How far away the VR menu is, in metres (`1.3` by default, `0.8` to `2.5`) |
 | `ApplyPitchAndRollPortalRotationOffset` | After going through, tilt the view with the exit portal and then level out |
 | `ViewmodelPosCustomOffsetX`, `Y`, `Z` | Nudge the portal gun's position. `0.0` is the built-in position |
 
-## VR settings (in-game)
-Open Portal 2's pause menu (or main menu) in VR: a small **VR SETTINGS** tab appears next to it. Point a controller at it
-and pull the trigger to open the panel; **BACK** closes it. Turning and comfort vignettes, controls (left-handed, aim
-indicator and dot size, recenter, room-scale walking and portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, tilt through
-portals, steady gun) are all there. Changes apply immediately and are saved to
+## VR menus and settings
+Point either controller at a row and pull the trigger (`A` also works on the right hand). The menu button (`Y`, or the
+left `B` on Index) or `B` goes back one screen, and on the first screen closes the menu. The left stick switches between
+the settings tabs. The screen you are on is in the middle and help for the row you point at is on the right. A screen you
+came to from another one, such as from the pause menu, leaves that one waiting dimmed on the left (click it to go back).
+Screens opened from the main menu have nothing on the left.
+
+<p align="center"><img src="imgs/menu-panels.png" width="800" alt="The three panels of the VR menu"></p>
+
+**Main menu** (when the game starts, and after leaving a level):
+
+| Row | What it does |
+|---|---|
+| Continue | Loads your newest save (shown once you have one) |
+| New game | Starts a chapter. Lists the chapters you have reached |
+| Load game | Lists your saves with chapter and date, newest first |
+| VR settings | The four settings pages |
+| Portal 2 menu | Switches to Portal 2's own menu: co-op, community test chambers, options, add-ons |
+| Quit game | Asks first |
+
+**Pause menu** (the pause button on your controller):
+
+| Row | What it does |
+|---|---|
+| Return to game | Resumes |
+| Save game | Makes a new save |
+| Load game | Lists your saves |
+| Recenter | Brings you and the menu to where you are looking |
+| VR settings | The four settings pages |
+| Portal 2 menu | Switches to Portal 2's own pause screen until you resume |
+| Exit to main menu | Asks first, then leaves the map |
+
+**BACK**, or the controller's menu back button while you are not pointing at the menu, goes one screen up. If the menu
+ends up out of view (the headset was on your desk when the game started, or you turned round), it moves back in front of
+you after a moment.
+
+On Portal 2's own menus a small tab sits next to them: **VR MENU** takes you back to the VR menu. The settings cover
+turning, comfort vignettes and menu distance, controls (left-handed, aim indicator and dot size, room-scale walking and
+portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, tilt through
+portals, steady gun, VR menus on/off). Changes apply immediately, except menu distance and anti-aliasing, and are saved to
 `VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
-Source: [`L4D2VR/menu/`](L4D2VR/menu) and [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_settings.cpp).
+
+The main menu video is the one Portal 2 shows for how far you have come. To have a still picture of your own there
+instead, put it in the Portal 2 folder as `VR/menu_background.tga`.
+
+To use Portal 2's own menus, turn **VR menus** off under VISUALS or set `PauseMenuVR=false`; a **VR SETTINGS** tab next to
+them then opens the settings. The mod also falls back to this by itself if a game update changes the parts of Portal 2's
+menu system it relies on.
+
+Source: [`L4D2VR/menu/`](L4D2VR/menu), [`L4D2VR/vr_settings.cpp`](L4D2VR/vr_settings.cpp) and
+[`L4D2VR/vgui_abi.cpp`](L4D2VR/vgui_abi.cpp).
 
 ## Repository layout
 ```
 L4D2VR/      the mod (C++, Visual Studio). Building it copies d3d9.dll into modfiles/bin
-  menu/      the in-game settings panel (platform independent: renderer, config patcher, tests)
+  menu/      the in-game VR menus and settings panel (renderer, transition, config patcher, save list, tests)
 modfiles/    exactly what gets installed into the Portal 2 folder (d3d9.dll, VR/config.txt, DLC vpk, ...)
 imgs/        icon used by the README, the launcher and the exe
 launcher/    the Python launcher: installs / updates modfiles, switches the mod on or off, starts VR
@@ -182,11 +237,11 @@ python main.py                    # run it
 python -m pytest tests            # installer, switch on/off, launching, updater, Steam detection, menu widget
 pyinstaller build.spec            # dist/portal2_vr_complete/ (a folder, zip it for the release; UPX is off on purpose: antivirus)
 ```
-**Settings-panel tests** (no headset or Windows needed)
+**Menu tests** (no headset or Windows needed)
 ```
 cd L4D2VR/menu
 g++ -std=c++17 -w -c canvas.cpp -o canvas.o
-g++ -std=c++17 test_menu.cpp settings_panel.cpp config_patch.cpp canvas.o -o test_menu && ./test_menu
+g++ -std=c++17 test_menu.cpp settings_panel.cpp save_list.cpp config_patch.cpp canvas.o -o test_menu && ./test_menu
 ```
 
 > The `d3d9.dll` checked in under `modfiles/bin/` is a build output. Rebuild the mod before cutting a release so the DLL
@@ -210,7 +265,9 @@ Fan-made. Not affiliated with or endorsed by Valve. Portal and Portal 2 are trad
 * Built with the [dxvk VR fork](https://github.com/fholger/dxvk_l4d2vr) (fholger),
   [MinHook](https://github.com/TsudaKageyu/minhook) and the [OpenVR SDK](https://github.com/ValveSoftware/openvr).
 * The in-game panel uses [stb_truetype](https://github.com/nothings/stb) and the
-  [Barlow Semi Condensed](https://github.com/jpt/barlow) font.
+  [Barlow Condensed](https://github.com/jpt/barlow) font.
+* The VR menus follow the idea of [Portal 2 VR Enriched](https://github.com/oxenar7/portal2-vr-enriched) (oxenar7,
+  GPL v3). The pause screen detection, menu sounds and save listing are adapted from its code.
 * Launcher by EPOS05.
 * Room-scale collision movement and portal tilt options adapted from
   [Spencer0187/portal2vr-roomscale](https://github.com/Spencer0187/portal2vr-roomscale).

@@ -350,8 +350,14 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 		m_VR->CreateVRTextures();
 	}
 
-	if (m_Game->m_VguiSurface->IsCursorVisible())
+	// With the VR pause menu the paused world stays in both eyes, without the gun and the HUD.
+	// Looked up here so that the frame that pauses already goes this way.
+	m_VR->ObserveMenus();
+	const bool pauseMenu = m_VR->MenuWanted() == GameMenu::Pause;
+	if (m_Game->m_VguiSurface->IsCursorVisible() && !pauseMenu)
 		return hkRenderView.fOriginal(ecx, setup, hudViewSetup, nClearFlags, whatToDraw);
+	if (pauseMenu)
+		whatToDraw &= ~(RENDERVIEW_DRAWVIEWMODEL | RENDERVIEW_DRAWHUD);
 
 	//VPanel* g_pFullscreenRootPanel = *(VPanel**)(m_Game->m_Offsets->g_pFullscreenRootPanel.address);
 

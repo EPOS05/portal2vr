@@ -5,6 +5,7 @@
 // panel to a PNG on any machine so the look can be checked without a headset.
 #pragma once
 #include "canvas.h"
+#include "save_list.h"
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -14,7 +15,7 @@ namespace menu {
 
 struct Item
 {
-    enum Kind { Toggle, Number, Choice, Button };
+    enum Kind { Toggle, Number, Choice, Button, Link };     // Link: a whole row that does something (pause menu)
     Kind kind = Toggle;
     std::string key;                 // config.txt key (or the action name for a Button)
     std::string label;
@@ -23,6 +24,9 @@ struct Item
     int decimals = 0;
     std::string unit;
     std::vector<std::pair<int, std::string>> choices;
+    bool submenu = false;            // Link: opens another screen (drawn with an arrow)
+    std::string picture;        // .tga shown in the side panel (saves)
+    int chapter = -1;           // its chapter picture, from the game's own files
 };
 
 struct Page
@@ -38,7 +42,9 @@ public:
     virtual ~SettingsHost() = default;
     virtual double get(const std::string& key) = 0;
     virtual void set(const std::string& key, double value) = 0;     // apply right away and save
-    virtual void action(const std::string& name) = 0;               // Button items
+    virtual void action(const std::string& name) = 0;               // Button and Link items
+    virtual std::vector<SaveEntry> saves() { return {}; }           // for LOAD GAME, newest first
+    virtual int unlockedChapters() { return 1; }                    // for NEW GAME
 };
 
 // The panel is not one big picture, and pointing at something never uploads anything.
@@ -62,11 +68,15 @@ public:
     static constexpr int kHeight = 780;
     static constexpr int kMaxRows = 8;            // the most option rows a page may have
     static constexpr int kMaxTabs = 4;            // the most pages
+    static constexpr int kSideWidth = 440, kSideHeight = 360;        // the help panel on the right
+    static constexpr int kPrevWidth = 550, kPrevHeight = 390;        // the screen you came from (half size)
+    static constexpr int kPrevShownWidth = 660;                      // how wide it is shown, in panel pixels
 
     struct Layer
     {
-        enum Kind { Base, Tabs, Row, HotRow, HotTab, HotBtn, Hint };
+        enum Kind { Base, Tabs, Row, HotRow, HotTab, HotBtn, Hint, Previous };
         Kind kind = Row;
+        int plane = 0;                            // -1 left panel, 0 middle, +1 right panel
         float x = 0, y = 0, w = 0, h = 0;         // where it sits on the panel, in panel pixels (top left origin)
         bool visible = false;                     // should be on screen (the host shows it once its picture is up)
         bool pixels = false;                      // the picture changed: the host has to upload it, then clears this
@@ -81,9 +91,28 @@ public:
     static constexpr int kLayerHotTab0 = kLayerHotRow0 + kMaxRows;    // kMaxTabs layers
     static constexpr int kLayerHotBtn0 = kLayerHotTab0 + kMaxTabs;    // 2 layers: BACK, USE DEFAULTS
     static constexpr int kLayerHint0 = kLayerHotBtn0 + 2;             // kMaxRows + 1 layers (the last is the default text)
-    static constexpr int kLayerCount = kLayerHint0 + kMaxRows + 1;
+    static constexpr int kLayerPrevious = kLayerHint0 + kMaxRows + 1;
+    static constexpr int kLayerCount = kLayerPrevious + 1;
 
     explicit SettingsPanel(SettingsHost* host);
+
+    // Settings is the four tabbed pages. The other screens are the VR pause and main menus (same rows, no tabs).
+    enum class Screen { Settings, Home, Main, Load, NewGame, ConfirmExit, ConfirmQuit };
+    // The menu sound the last pointer event or back() asks for; read once.
+    enum class Cue { None, Focus, Accept, Back, Invalid };
+    static constexpr int kSavesPerScreen = 6;
+    static constexpr int kChaptersPerScreen = 6;
+
+    void openPauseMenu();               // the pause menu's first screen
+    void openMainMenu();                // the main menu's first screen
+    void openSettings();                // the settings on their own (opened from the tab next to Portal 2's menus)
+    bool back();                        // one screen up; false if there is nothing above (resume / close)
+    Screen screen() const { return screen_; }
+    // the screen you came from stands to the left, except the main menu: its dialogs stand alone, as in the game
+    bool hasPrevious() const { return !history_.empty() && history_.back().first != Screen::Main; }
+    int navigation() const { return navigation_; }               // changes when another screen comes up
+    int navigationDirection() const { return direction_; }       // +1 deeper, -1 back
+    Cue takeCue() { const Cue c = cue_; cue_ = Cue::None; return c; }
 
     // Pointer in panel pixels, origin top left.
     void pointerMove(float x, float y);
@@ -106,17 +135,17 @@ public:
     // Stacks every visible layer into one image (previews and tests only; the game uses the layers directly).
     void compose(Canvas& out) const;
 
-    // "Collapsed" tab shown next to the game menu until the panel is opened (drawn once per state, see vr_settings.cpp)
+    // "Collapsed" tab shown next to the game's own menu until the panel is opened (see vr_settings.cpp)
     static constexpr int kTabWidth = 440;
     static constexpr int kTabHeight = 96;
-    static void drawTab(Canvas& c, bool hot);
+    static void drawTab(Canvas& c, bool hot, const char* label = "VR SETTINGS");
 
     void setPage(int index);
     int page() const { return page_; }
     const std::vector<Page>& pages() const { return pages_; }
     struct Hit
     {
-        enum Type { Tab, Minus, Plus, Toggle, ChoiceOpt, Button, ResetPage, Close } type;
+        enum Type { Tab, Minus, Plus, Toggle, ChoiceOpt, Button, ResetPage, Close, Confirm } type;
         float x, y, w, h;
         int item = -1;               // index into pages_[page_].items (or the tab number for Tab)
         int sub = 0;                 // ChoiceOpt: which option
@@ -125,6 +154,12 @@ public:
 
 private:
     void buildLayout();
+    void showScreen(Screen s);
+    void buildScreen();                         // fills pages_ for the current screen
+    void refresh();                             // after pages_ changed
+    void link(const std::string& action);       // a pause menu row was clicked
+    int hoverId() const;
+    const char* title() const;
     int hitAt(float x, float y) const;
     void activate(int hit, bool repeat);
     void stepNumber(const Item& it, int dir);
@@ -135,8 +170,14 @@ private:
     int hotButton() const;                      // 0 BACK, 1 USE DEFAULTS, -1 none
     int downHitFor(int row) const;
 
+    void push();                                // remember this screen before going deeper
+    void paintBase(Canvas& c);
+    bool asking() const { return screen_ == Screen::ConfirmQuit || screen_ == Screen::ConfirmExit; }
+    const char* confirmLabel() const { return screen_ == Screen::ConfirmQuit ? "QUIT" : "EXIT"; }
+    bool front() const { return screen_ == Screen::Main; }   // the game's dark title list; the rest are dialogs
     void drawBase();
     void drawTabs();
+    void drawPreviousLayer();
     void drawRow(Canvas& c, int row, bool hot, int downHit);
     void drawRowLayer(int row);
     void drawHotRowLayer(int row);
@@ -148,7 +189,20 @@ private:
     void show(Layer& l, bool v);
 
     SettingsHost* host_;
-    std::vector<Page> pages_;
+    std::vector<std::pair<Screen, int>> history_;    // the screens above this one and their list page
+    int navigation_ = 0, direction_ = 1;
+    bool previousDirty_ = true;
+    std::vector<Page> pages_;                   // of the current screen
+    std::vector<Page> settings_;
+    std::vector<SaveEntry> saves_;
+    Screen screen_ = Screen::Settings;
+    Screen root_ = Screen::Settings;            // Home or Main inside a menu; Settings on its own
+    bool saved_ = false;                        // SAVE GAME was used since the menu opened
+    int listPage_ = 0;                          // of LOAD GAME and NEW GAME
+    int settingsPage_ = 0;
+    int lastHover_ = -1;
+    float pointerX_ = -1, pointerY_ = -1;
+    Cue cue_ = Cue::None;
     std::vector<Hit> hits_;
     std::vector<Layer> layers_;
     int page_ = 0;

@@ -1,5 +1,5 @@
-// Draws the settings panel to PPM files so the look can be checked on any machine:
-//   g++ -std=c++17 preview.cpp settings_panel.cpp canvas.cpp -o preview && ./preview outdir
+// Draws the settings panel and pause menu to PPM files so the look can be checked on any machine:
+//   g++ -std=c++17 preview.cpp settings_panel.cpp save_list.cpp canvas.cpp -o preview && ./preview outdir
 #include "settings_panel.h"
 #include <cstdio>
 #include <map>
@@ -8,10 +8,19 @@
 struct FakeHost : menu::SettingsHost
 {
     std::map<std::string, double> v{ { "TurnSpeed", 0.15 }, { "SnapTurnAngle", 45 }, { "VRScale", 43.2 }, { "IPDScale", 1.0 },
-                                     { "AimMode", 2 }, { "6DOF", 1 }, { "SnapTurning", 1 }, { "ViewmodelPosCustomOffsetX", 1.3 } };
+                                     { "AimMode", 2 }, { "6DOF", 1 }, { "SnapTurning", 1 }, { "ViewmodelPosCustomOffsetX", 1.3 },
+                                     { "SteadyGun", 1 }, { "MenuDistance", 1.3 }, { "PauseMenuVR", 1 }, { "GunCollision", 1 } };
     double get(const std::string& k) override { return v[k]; }
     void set(const std::string& k, double x) override { v[k] = x; }
     void action(const std::string& a) override { std::printf("action %s\n", a.c_str()); }
+    int unlockedChapters() override { return 9; }
+    std::vector<menu::SaveEntry> saves() override
+    {
+        std::vector<menu::SaveEntry> s;
+        for (int i = 0; i < 9; ++i)
+            s.push_back({ std::to_string(i), menu::saveTitle(i < 3 ? "sp_a2_intro" : "sp_a1_intro3"), i == 1 ? "auto  21-12-2026  20:14" : "22-12-2026  19:02" });
+        return s;
+    }
 };
 
 static void save(const menu::Canvas& c, const std::string& path, bool overScene = true)
@@ -49,8 +58,55 @@ int main(int argc, char** argv)
         p.compose(out);
         save(out, dir + "/page" + std::to_string(page) + ".ppm");
     }
-    menu::Canvas tab(menu::SettingsPanel::kTabWidth, menu::SettingsPanel::kTabHeight);
-    menu::SettingsPanel::drawTab(tab, false);
-    save(tab, dir + "/tab.ppm");
+    // the pause menu: first screen, load game, exit
+    auto pause = [&](const char* name, int row) {
+        const float y = 176 + row * 64 + 30;
+        p.pointerMove(400, y);
+        settle(p);
+        p.compose(out);
+        save(out, dir + "/" + name + ".ppm");
+    };
+    auto clickRow = [&](int row) {
+        p.pointerMove(400, 176 + row * 64 + 30);
+        p.pointerDown();
+        p.pointerUp();
+    };
+    p.openPauseMenu();
+    pause("home", 0);
+    clickRow(2);
+    pause("load", 1);
+    p.back();
+    clickRow(6);
+    pause("exit", 1);
+
+    p.openMainMenu();
+    pause("main", 0);
+    clickRow(1);
+    pause("newgame", 2);
+
+    // the three panels side by side: a dialog with the list it came from, and the main menu
+    using P = menu::SettingsPanel;
+    auto panels = [&](const char* name) {
+        menu::Canvas mid(P::kWidth, P::kHeight), all(P::kPrevWidth + P::kWidth + P::kSideWidth + 80, P::kHeight);
+        all.clear(menu::rgb(0, 0, 0, 0));
+        p.compose(mid);
+        if (p.hasPrevious()) all.blit(p.layer(P::kLayerPrevious).canvas, 0, (P::kHeight - P::kPrevHeight) / 2);
+        all.blit(mid, P::kPrevWidth + 40, 0);
+        for (int i = 0; i <= P::kMaxRows; ++i)
+            if (p.layer(P::kLayerHint0 + i).visible)
+                all.blit(p.layer(P::kLayerHint0 + i).canvas, P::kPrevWidth + P::kWidth + 80, (P::kHeight - P::kSideHeight) / 2);
+        save(all, dir + "/" + name + ".ppm");
+    };
+    p.openPauseMenu();
+    settle(p);
+    clickRow(4);
+    p.pointerMove(400, 176 + 64 + 30);
+    settle(p);
+    panels("panels");
+    p.openMainMenu();
+    p.pointerMove(400, 176 + 30);
+    settle(p);
+    panels("panels-main");
+
     return 0;
 }

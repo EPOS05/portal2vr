@@ -1,6 +1,7 @@
 #pragma once
 #include "openvr.h"
 #include "vector.h"
+#include "vgui_abi.h"
 #include <chrono>
 #include <atomic>
 #include <string>
@@ -50,7 +51,7 @@ public:
 	// overlay is what made the first version flicker.
 	// The settings panel is several small overlays (see menu/settings_panel.h), each one twice so a new picture is
 	// uploaded to the hidden copy and swapped in without a frame where nothing shows.
-	static constexpr int kSettingsLayerCount = 33;		// = menu::SettingsPanel::kLayerCount (checked in vr_settings.cpp)
+	static constexpr int kSettingsLayerCount = 34;		// = menu::SettingsPanel::kLayerCount (checked in vr_settings.cpp)
 	vr::VROverlayHandle_t m_SettingsHandles[kSettingsLayerCount][2];
 	int m_SettingsFront[kSettingsLayerCount] = {};
 	bool m_SettingsShown[kSettingsLayerCount] = {};		// the layer's overlay is currently shown
@@ -70,6 +71,31 @@ public:
 	bool m_SettingsHovered = false;
 	bool m_TabVisible = false;
 	bool m_TabHot = false;
+	// Slide to another screen: waiting until its pictures are up, then animating. 0 = not.
+	int m_NavSeen = 0;
+	double m_NavWaiting = 0, m_NavStart = 0;
+	float m_Slide = 1.f;				// 0 just started, 1 at rest
+	// The mod's own laser for the menu (SteamVR's takes the controller buttons away while it is on a menu)
+	vr::VROverlayHandle_t m_LaserHandle = vr::k_ulOverlayHandleInvalid;
+	vr::VROverlayHandle_t m_LaserDotHandle = vr::k_ulOverlayHandleInvalid;
+	vr::VRActionHandle_t m_MenuClick = vr::k_ulInvalidActionHandle;
+	float m_Aim[2][6] = {};				// steadied pointer of each hand: origin, direction
+	int m_MenuHand = 1;					// 0 left, 1 right: the hand that clicked last
+	bool m_TriggerDown[2] = { true, true };	// true at first: a trigger still held from the game is not a click
+	bool m_PressedPrevious = false;		// the trigger went down on the left panel
+
+	// VR pause menu: the same panel, instead of Portal 2's pause screen, with the paused world in both eyes.
+	VguiAbi m_Vgui;
+	bool m_PauseMenuVR = true;			// config "PauseMenuVR": the VR pause and main menus
+	float m_MenuDistance = 1.3f;		// config "MenuDistance", metres
+	GameMenu m_VrMenu = GameMenu::None;		// which of the VR menus is up
+	GameMenu m_GameMenu = GameMenu::None;	// which of Portal 2's menus is up (see ObserveMenus)
+	bool m_MenuClassic = false;			// "Portal 2 menu" was chosen
+	bool m_TabToMenu = false;			// the tab next to Portal 2's menu leads back to the VR menu
+	int m_TabDrawnToMenu = 0;			// what the tab's pictures say at the moment
+	int m_ExitSteps = 0;				// frames until the game's UI is brought back after leaving a level
+	double m_PanelLostSince = 0;		// since when the menu has been out of view
+	Vector m_PauseHeadAnchor = { 0,0,0 };	// head position when the menu opened
 	std::atomic<long long> m_LastOwnWriteMs{ -1000000 };	// steady-clock ms of the panel's last write to config.txt (file changes right after it are its own)
 	std::atomic<bool> m_SettingsReload{ false };		// config.txt was edited from outside: the panel redraws on the game thread
 	std::atomic<long long> m_OwnConfigWriteStamp{ 0 };	// mtime of the last config.txt the panel wrote itself (no reload needed)
@@ -197,7 +223,7 @@ public:
 	ITexture *m_HUDTexture;
 	ITexture *m_BlankTexture = nullptr;
 
-	IDirect3DSurface9 *m_D9LeftEyeSurface;
+	IDirect3DSurface9 *m_D9LeftEyeSurface = nullptr;
 	IDirect3DSurface9 *m_D9RightEyeSurface;
 	IDirect3DSurface9 *m_D9HUDSurface;
 	IDirect3DSurface9 *m_D9BlankSurface;
@@ -287,6 +313,19 @@ public:
 	void InitSettingsPanel();
 	void UpdateSettingsPanel(bool menuOpen);
 	bool ProcessSettingsInput();
+	void ObserveMenus();
+	GameMenu MenuWanted() const;
+	void SetVrMenu(GameMenu menu);
+	void FollowSettingsPanel();
+	void DrawSettingsTab();
+	void InitMenuLaser();
+	void ShowMenuLaser(const float origin[3], const float direction[3], float length);
+	void HideMenuLaser();
+	void PlaceSettingsLayers();
+	void AnimateSettingsPanel();
+	bool ControllerRay(vr::ETrackedControllerRole role, float origin[3], float direction[3]);
+	bool TriggerHeld(int hand);
+	void PlayMenuCue();
 	void RepositionSettingsPanel();
 	void HideSettingsOverlays();
 	void HideSettingsLayers();
