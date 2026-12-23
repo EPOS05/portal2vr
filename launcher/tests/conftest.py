@@ -10,6 +10,15 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# As in the launcher itself, and before any test makes a window. Without it Windows stretches the window on a scaled
+# display (125% and up), so the tests that compare it with a screen grab fail.
+try:
+    from p2vr.ui.window import enable_dpi_awareness
+except ImportError:
+    pass                            # no tkinter: the window tests skip themselves
+else:
+    enable_dpi_awareness()
+
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):

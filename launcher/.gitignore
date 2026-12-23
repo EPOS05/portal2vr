@@ -5,3 +5,4 @@ dist/
 preview/
 .pytest_cache/
 settings.json
+screen_debug/

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The tile turn between the screens."""
 import time
+from pathlib import Path
 
 import pytest
 
@@ -41,6 +42,7 @@ def root():
     except tk.TclError:
         pytest.skip("no display")
     r.geometry("600x500")
+    r.attributes("-topmost", True)              # a screen grab must not catch another program's window
     r.update()
     yield r
     r.destroy()
@@ -123,13 +125,25 @@ def test_text_box_looks_the_same_on_screen_and_in_the_tile_turn(root, focused):
     time.sleep(0.2)
     root.update()
     x, y = box.winfo_rootx(), box.winfo_rooty()
-    try:
-        real = ImageGrab.grab((x, y, x + 400, y + 34)).convert("RGB")
-    except OSError:
-        pytest.skip("cannot read the screen here")
     drawn = raster.picture(root).crop((10, 10, 410, 44))
-    off = ImageChops.difference(real, drawn).convert("L").point(lambda v: 255 if v > 8 else 0)
-    assert off.histogram()[255] < 20
+    until = time.time() + 3
+    while True:                     # Windows may still be animating the new window in, so look again for a while
+        try:
+            real = ImageGrab.grab((x, y, x + 400, y + 34)).convert("RGB")
+        except OSError:
+            pytest.skip("cannot read the screen here")
+        off = ImageChops.difference(real, drawn).convert("L").point(lambda v: 255 if v > 8 else 0)
+        if off.histogram()[255] < 20 or time.time() > until:
+            break
+        time.sleep(0.1)
+        root.update()
+    count = off.histogram()[255]
+    if count >= 20:                                         # keep what was compared, to see what differs
+        folder = Path(__file__).resolve().parent.parent / "screen_debug"
+        folder.mkdir(exist_ok=True)
+        for name, image in (("screen", real), ("drawn", drawn), ("difference", off)):
+            image.save(folder / f"textbox-{focused}-{name}.png")
+    assert count < 20, f"differs inside {off.getbbox()}, scaling {root.winfo_fpixels('1i') / 96:.0%}"
 
 
 def test_text_box_types_copies_and_pastes(root):
