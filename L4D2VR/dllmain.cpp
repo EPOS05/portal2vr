@@ -5,16 +5,10 @@
 #include "hooks.h"
 #include "vr.h"
 #include "sdk.h"
+#include "mod_log.h"
 
 DWORD WINAPI InitL4D2VR(HMODULE hModule)
 {
-// Release if buggy, so we'll be releasing the debug binary
-#ifdef _DEBUG
-    AllocConsole();
-    FILE *fp;
-    freopen_s(&fp, "CONOUT$", "w", stdout);
-#endif
-
     // Make sure -insecure is used
     LPWSTR *szArglist;
     int nArgs;
@@ -29,6 +23,8 @@ DWORD WINAPI InitL4D2VR(HMODULE hModule)
 
     if (!insecureEnabled)
         ExitProcess(0);
+
+    modLog("mod", "game started (mod built " __DATE__ " " __TIME__ ")");
 
     g_Game = new Game();
 

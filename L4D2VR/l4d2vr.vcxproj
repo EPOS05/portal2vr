@@ -346,6 +346,7 @@
     <ClInclude Include="..\dxvk\src\util\thread.h" />
     <ClInclude Include="..\dxvk\src\util\util_bit.h" />
     <ClInclude Include="..\dxvk\src\util\util_enum.h" />
+    <ClInclude Include="mod_log.h" />
     <ClInclude Include="..\dxvk\src\util\util_env.h" />
     <ClInclude Include="..\dxvk\src\util\util_error.h" />
     <ClInclude Include="..\dxvk\src\util\util_flags.h" />

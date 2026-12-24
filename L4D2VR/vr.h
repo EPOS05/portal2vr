@@ -58,9 +58,6 @@ public:
 	bool m_SettingsUploaded[kSettingsLayerCount] = {};	// the overlay holds a picture
 	double m_SettingsLastUpload[kSettingsLayerCount] = {};	// seconds, steady clock
 	int m_SettingsFails[kSettingsLayerCount] = {};
-	int m_SettingsUploads = 0;			// pictures sent since the overlays were last made new
-	int m_SettingsUploadsTotal = 0;
-	double m_SettingsMaxUploadMs = 0;		// slowest SetOverlayRaw call so far, in ms
 	vr::HmdMatrix34_t m_SettingsPose = {};
 	vr::ETrackingUniverseOrigin m_SettingsSpace = vr::TrackingUniverseStanding;
 	vr::VROverlayHandle_t m_TabHandles[2] = { vr::k_ulOverlayHandleInvalid, vr::k_ulOverlayHandleInvalid };   // idle / hovered

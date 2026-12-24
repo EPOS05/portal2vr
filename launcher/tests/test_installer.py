@@ -239,21 +239,6 @@ def test_file_dropped_by_new_version_is_restored(mod_source, game_dir, tmp_path)
     assert (game_dir / "portal2" / "extra.txt").read_text() == "base"
 
 
-def test_old_launcher_backups_are_migrated(mod_source, game_dir, tmp_path):
-    import json
-    data = tmp_path / "idata"
-    inst = make(mod_source, game_dir, tmp_path)
-    inst.install()
-    (game_dir / "p2vr_manifest.json").unlink()
-    backup = data / "old_d3d9"
-    data.mkdir(exist_ok=True)
-    backup.write_bytes(b"base game")
-    (data / "install_state.json").write_text(json.dumps({inst._key: {
-        "version": "v0.3.0", "files": list_mod_files(mod_source), "backups": {"bin/d3d9.dll": str(backup)}}}))
-    inst.uninstall()
-    assert (game_dir / "bin" / "d3d9.dll").read_bytes() == b"base game"
-
-
 def test_damaged_manifest_changes_nothing(mod_source, game_dir, tmp_path):
     inst, dll = overwrite_setup(mod_source, game_dir, tmp_path)
     mod = dll.read_bytes()

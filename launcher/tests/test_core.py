@@ -11,6 +11,8 @@ from p2vr.core import LauncherCore, version_key
 from p2vr.installer import ModState
 from p2vr.settings import DEFAULT_LAUNCH_OPTIONS, Settings
 
+REAL_DATA_DIR = paths.data_dir     # taken at import, before the fixture swaps it out
+
 
 @pytest.fixture
 def core(game_dir, mod_source, monkeypatch):
@@ -152,16 +154,10 @@ def test_where_the_mod_files_are(tmp_path, monkeypatch, isolated_data_dir):
     assert paths.bundled_mod_dir() == paths.app_dir().parent / "modfiles"       # from source: the repository's
     assert paths.downloaded_mod_dir() == isolated_data_dir / "modfiles"
 
-    monkeypatch.delenv("P2VR_DATA_DIR")
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr(paths, "app_dir", lambda: tmp_path / "launcher")
+    monkeypatch.setattr(paths, "data_dir", REAL_DATA_DIR)
     assert paths.bundled_mod_dir() == paths.downloaded_mod_dir() == tmp_path / "launcher" / "data" / "modfiles"
-
-    monkeypatch.setattr(paths, "_writable", lambda folder: False)     # read-only install: updates go to %APPDATA%
-    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "roaming"))
-    assert paths.bundled_mod_dir() == tmp_path / "launcher" / "data" / "modfiles"
-    assert paths.downloaded_mod_dir().is_relative_to(tmp_path / "roaming")
 
 
 def test_refuses_to_touch_files_while_game_runs(core, monkeypatch):
@@ -226,13 +222,12 @@ def test_settings_ignores_unknown_and_wrongly_typed_keys(isolated_data_dir):
 
 
 
-def test_packaged_launcher_keeps_its_data_next_to_the_exe(tmp_path, monkeypatch):
-    monkeypatch.delenv("P2VR_DATA_DIR", raising=False)
-    monkeypatch.setattr("sys.frozen", True, raising=False)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_data_is_always_next_to_the_launcher(tmp_path, monkeypatch, frozen):
+    """Built or from source: `data` beside the launcher, whatever the per-user folders say."""
+    monkeypatch.setattr("sys.frozen", frozen, raising=False)
     monkeypatch.setattr(paths, "app_dir", lambda: tmp_path / "launcher")
-    (tmp_path / "launcher").mkdir()
-    assert paths.data_dir() == tmp_path / "launcher" / "data"
-    monkeypatch.setattr(paths, "_writable", lambda folder: False)      # e.g. Program Files: fall back to the user folder
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "roaming"))
-    assert paths.data_dir().parent == tmp_path / "roaming"
+    assert REAL_DATA_DIR() == tmp_path / "launcher" / "data"
+    assert not (tmp_path / "roaming").exists()

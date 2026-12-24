@@ -31,12 +31,13 @@ move /y "%P2VR_APP%\_internal.old" "%P2VR_APP%\_internal" >nul
 move /y "%P2VR_APP%\portal2_vr_complete.exe.old" "%P2VR_APP%\portal2_vr_complete.exe" >nul
 :start
 start "" "%P2VR_APP%\portal2_vr_complete.exe"
+del "%~f0"
 """
 
 
 def supported() -> bool:
     """Only a packaged Windows build in a writable folder can replace itself."""
-    return os.name == "nt" and bool(getattr(sys, "frozen", False)) and paths._writable(paths.app_dir())
+    return os.name == "nt" and bool(getattr(sys, "frozen", False)) and paths.writable(paths.app_dir())
 
 
 def start(new_dir: Path) -> None:

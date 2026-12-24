@@ -461,7 +461,6 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	// Per eye: halfway in, the eye still in the room is where your body is and must not see it below.
 	m_VR->m_HideOwnModel = leftThrough;
 
-	//std::cout << "dRenderView - Left Start\n";
 	IMatRenderContext* rndrContext = matSystem->GetRenderContext();
 	rndrContext->SetRenderTarget(m_VR->m_LeftEyeTexture);
 	rndrContext->Release();
@@ -496,7 +495,6 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	}
 	m_VR->m_HideOwnModel = rightThrough;
 
-	//std::cout << "dRenderView - Right Start\n";
 	rndrContext = matSystem->GetRenderContext();
 	rndrContext->SetRenderTarget(m_VR->m_RightEyeTexture);
 	rndrContext->Release();
@@ -607,7 +605,6 @@ void __fastcall Hooks::dCalcViewModelView(void *ecx, void *edx, const Vector &ey
 	Vector vecNewOrigin = eyePosition;
 	QAngle vecNewAngles = eyeAngles;
 
-	//std::cout << "dCalcViewModelView: (" << m_VR->m_IsVREnabled << ")\n";
 
 	if (m_VR->m_IsVREnabled)
 	{
@@ -1172,7 +1169,6 @@ void Hooks::dPopRenderTargetAndViewport(void *ecx, void *edx)
 	if (!m_VR->m_CreatedVRTextures)
 		return hkPopRenderTargetAndViewport.fOriginal(ecx);
 
-	//std::cout << "dPopRenderTargetAndViewport: " << m_PushHUDStep << "\n";
 
 	m_PushHUDStep = 0;
 
@@ -1192,7 +1188,6 @@ void Hooks::dVGui_Paint(void *ecx, void *edx, int mode)
 	if (!m_VR->m_CreatedVRTextures || m_VR->m_Game->m_VguiSurface->IsCursorVisible())
 		return hkVgui_Paint.fOriginal(ecx, mode);
 
-	//std::cout << "dVGui_Paint\n";
 
 	if (m_PushedHud)
 		mode = PAINT_UIPANELS | PAINT_INGAMEPANELS;
@@ -1202,7 +1197,6 @@ void Hooks::dVGui_Paint(void *ecx, void *edx, int mode)
 
 int Hooks::dIsSplitScreen()
 {
-	//std::cout << "dIsSplitScreen: " << m_PushHUDStep << "\n";
 
 	if (m_PushHUDStep == 0)
 		++m_PushHUDStep;
@@ -1214,7 +1208,6 @@ int Hooks::dIsSplitScreen()
 
 DWORD *Hooks::dPrePushRenderTarget(void *ecx, void *edx, int a2)
 {
-	//std::cout << "dPrePushRenderTarget: " << m_PushHUDStep << "\n";
 
 	if (m_PushHUDStep == 1)
 		++m_PushHUDStep;
@@ -1311,7 +1304,6 @@ void __fastcall Hooks::dPlayerPortalled(void* ecx, void* edx, void* a2, __int64 
 }
 
 int Hooks::dGetModeHeight(void* ecx, void* edx) {
-	//std::cout << "dGetModeHeight\n";
 	return m_VR->m_RenderHeight;
 }
 
@@ -1348,7 +1340,6 @@ void __cdecl Hooks::dVGui_GetHudBounds(int slot, int& x, int& y, int& w, int& h)
 		hkVGui_GetHudBounds.fOriginal(slot, x, y, w, h);
 	}
 
-	//std::cout << "dVGui_GetHudBounds - X: " << x << ", Y: " << y << ", W: " << w << ", H: " << h << "\n";
 }
 
 void __cdecl Hooks::dVGui_GetPanelBounds(int slot, int& x, int& y, int& w, int& h) {
@@ -1362,7 +1353,6 @@ void __cdecl Hooks::dVGui_GetPanelBounds(int slot, int& x, int& y, int& w, int& 
 		hkVGui_GetPanelBounds.fOriginal(slot, x, y, w, h);
 	}
 
-	//std::cout << "dVGui_GetPanelBounds - X: " << x << ", Y: " << y << ", W: " << w << ", H: " << h << "\n";
 }
 
 void __cdecl Hooks::dVGUI_UpdateScreenSpaceBounds(int nNumSplits, int sx, int sy, int sw, int sh) {
@@ -1392,13 +1382,11 @@ void __fastcall Hooks::dPush2DView(void* ecx, void* edx, IMatRenderContext* pRen
 }
 
 void __fastcall Hooks::dRender(void* ecx, void* edx, vrect_t* rect) {
-	//std::cout << "dRender - X: " << rect->x << ", Y: " << rect->y << ", W: " << rect->width << ", H: " << rect->height  << "\n";
 
 	return hkRender.fOriginal(ecx, rect);
 }
 
 void __fastcall Hooks::dSetBounds(void* ecx, void* edx, int x, int y, int w, int h) {
-	std::cout << "dSetBounds - X: " << x << ", Y: " << y << ", W: " << w << ", H: " << h << "\n";
 
 	hkSetBounds.fOriginal(ecx, x, y, m_VR->m_RenderWidth, m_VR->m_RenderHeight);
 }
@@ -1406,13 +1394,11 @@ void __fastcall Hooks::dSetBounds(void* ecx, void* edx, int x, int y, int w, int
 void __fastcall Hooks::dSetSize(void* ecx, void* edx, int wide, int tall) {
 	hkSetSize.fOriginal(ecx, wide, tall);
 
-	//std::cout << "dSetSize - Wide: " << wide << ", Tall: " << tall  << "\n";
 }
 
 void __fastcall Hooks::dGetClipRect(void* ecx, void* edx, int& x0, int& y0, int& x1, int& y1) {
 	hkGetClipRect.fOriginal(ecx, x0, y0, x1, y1);
 
-	//std::cout << "dGetClipRect - X: " << x0 << ", Y: " << y0 << ", W: " << x1 << ", H: " << y1  << "\n";
 }
 
 double __fastcall Hooks::dComputeError(void* ecx, void* edx) {

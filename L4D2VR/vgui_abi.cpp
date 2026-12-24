@@ -3,7 +3,7 @@
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
-#include <iostream>
+#include "mod_log.h"
 #include <utility>
 #include <vector>
 
@@ -52,7 +52,7 @@ bool Verify(void *object, const Slot &slot)
         auto nibble = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
         if (code[offset] != nibble(p[0]) * 16 + nibble(p[1]))
         {
-            std::cout << "VR menus off: VGUI slot " << slot.index << " does not match this game version\n";
+            modLog("hooks", "warning: VR menus off, VGUI slot " + std::to_string(slot.index) + " does not match this game version");
             return false;
         }
         p += 2;

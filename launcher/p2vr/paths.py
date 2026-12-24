@@ -2,23 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Where things live on disk.
 
-* app_dir()       - folder of the exe (or of the source checkout)
+* app_dir()       - folder of the exe (or of the source checkout's launcher/)
 * resource_dir()  - bundled read-only resources (PyInstaller's temp dir when frozen)
-* data_dir()      - writable folder (settings, logs, mod files)
+* data_dir()      - everything the project writes: settings, logs, downloaded mod files
 
-The packaged launcher is portable: data_dir() is the `data` folder next to the exe, so deleting the launcher's folder
-removes everything it ever wrote (apart from the mod inside the Portal 2 folder: use REMOVE VR MOD first).
-If that folder isn't writable (Program Files, a read-only share...) it falls back to %APPDATA%. Running from source
-(development) always uses the per-user folder.
+RULE: data_dir() is always the `data` folder next to the exe (running from source: launcher/data, which git ignores).
+There is no fallback to %APPDATA% or any other per-user folder, so deleting the launcher's folder removes everything
+it wrote and two copies never share files.
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
-
-DATA_DIR_NAME = "Portal2VRComplete"
-OLD_DATA_DIR_NAME = "Portal2VRLauncher"  # used before the rename; kept so settings and backups are not lost
 
 
 def app_dir() -> Path:
@@ -32,7 +27,7 @@ def resource_dir() -> Path:
     return Path(meipass) if meipass else app_dir()
 
 
-def _writable(folder: Path) -> bool:
+def writable(folder: Path) -> bool:
     try:
         folder.mkdir(parents=True, exist_ok=True)
         probe = folder / ".write_test"
@@ -44,22 +39,10 @@ def _writable(folder: Path) -> bool:
 
 
 def data_dir() -> Path:
-    override = os.environ.get("P2VR_DATA_DIR")
-    if override:
-        base = Path(override)
-    elif getattr(sys, "frozen", False) and _writable(app_dir() / "data"):
-        base = app_dir() / "data"
-    elif os.name == "nt":
-        root = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        base = Path(root) / DATA_DIR_NAME
-    else:
-        root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-        base = Path(root) / DATA_DIR_NAME
-    old = base.with_name(OLD_DATA_DIR_NAME)
-    if base.name == DATA_DIR_NAME and not base.exists() and old.is_dir():
-        base = old
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    """Raises OSError when it can't be made (a read-only folder): main.py tells the user to move the launcher."""
+    folder = app_dir() / "data"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 def bundled_mod_dir() -> Path:
@@ -70,8 +53,7 @@ def bundled_mod_dir() -> Path:
 
 
 def downloaded_mod_dir() -> Path:
-    """Where 'Update mod files' puts them. In a build this is the same folder as above, unless that one is read-only
-    and data_dir() fell back to %APPDATA%."""
+    """Where 'Update mod files' puts them. In a build this is the same folder as above."""
     return data_dir() / "modfiles"
 
 

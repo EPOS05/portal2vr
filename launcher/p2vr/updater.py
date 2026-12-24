@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Fetch the latest Portal 2 VR Complete mod release from GitHub and stage it safely.
 
-Improvements over the old launcher:
+What it takes care of:
 * uses only the standard library (no `requests`),
 * understands rate limits / HTTP errors and gives human-readable messages,
 * can skip or include pre-releases,
@@ -92,53 +92,6 @@ def _open(url: str, timeout: float, opener=urllib.request.urlopen):
         raise UpdateError(f"Could not reach GitHub ({exc.reason}). Check your internet connection.") from exc
     except TimeoutError as exc:
         raise UpdateError("GitHub did not answer in time.") from exc
-
-
-def _fetch_release(include_prereleases: bool, timeout: float, api_url: str, opener,
-                   launcher: bool) -> ReleaseInfo:
-    """Newest release of the mod (tag v0.3.0, a .zip asset) or of the launcher (tag launcher-v4.0.0, a .zip asset)."""
-    suffix = ".zip"      # mod: the files to install; launcher: the zipped launcher folder (the tag tells them apart)
-    with _open(api_url, timeout, opener) as resp:
-        try:
-            releases = json.loads(resp.read().decode("utf-8"))
-        except ValueError as exc:
-            raise UpdateError("GitHub sent an unreadable answer.") from exc
-    if not isinstance(releases, list):
-        raise UpdateError("Unexpected answer from GitHub.")
-    for rel in releases:
-        if rel.get("draft"):
-            continue
-        if rel.get("prerelease") and not include_prereleases:
-            continue
-        if str(rel.get("tag_name", "")).lower().startswith(LAUNCHER_TAG_PREFIX) != launcher:
-            continue
-        for asset in rel.get("assets", []):
-            name = str(asset.get("name", ""))
-            if name.lower().endswith(suffix) and asset.get("browser_download_url"):
-                digest = str(asset.get("digest") or "")
-                return ReleaseInfo(
-                    tag=str(rel.get("tag_name", "unknown")),
-                    name=str(rel.get("name") or rel.get("tag_name") or ""),
-                    prerelease=bool(rel.get("prerelease")),
-                    published_at=str(rel.get("published_at") or ""),
-                    asset_name=name,
-                    url=str(asset["browser_download_url"]),
-                    size=int(asset.get("size") or 0),
-                    sha256=digest.split(":", 1)[1] if digest.startswith("sha256:") else None,
-                    page=str(rel.get("html_url") or ""),
-                )
-    raise UpdateError("No downloadable launcher release found on GitHub." if launcher
-                      else "No downloadable mod release found on GitHub.")
-
-
-def fetch_latest_release(include_prereleases: bool = True, timeout: float = 15,
-                         api_url: str = API_URL, opener=urllib.request.urlopen) -> ReleaseInfo:
-    return _fetch_release(include_prereleases, timeout, api_url, opener, launcher=False)
-
-
-def fetch_latest_launcher_release(include_prereleases: bool = True, timeout: float = 15,
-                                  api_url: str = API_URL, opener=urllib.request.urlopen) -> ReleaseInfo:
-    return _fetch_release(include_prereleases, timeout, api_url, opener, launcher=True)
 
 
 def fetch_bundle(include_prereleases: bool = True, timeout: float = 15, api_url: str = API_URL,

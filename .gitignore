@@ -414,4 +414,5 @@ FodyWeavers.xsd
 venv/
 .idea/
 .pytest_cache/
+# Settings, logs and downloads of a launcher run from source: never commit them
 /launcher/data/

@@ -1,6 +1,7 @@
 #include "game.h"
 #include <Windows.h>
 #include <iostream>
+#include "mod_log.h"
 #include "sdk.h"
 #include "vr.h"
 #include "hooks.h"
@@ -54,6 +55,7 @@ void *Game::GetInterface(const char *dllname, const char *interfacename)
 
 void Game::errorMsg(const char *msg)
 {
+    modLog("mod", std::string("error: ") + msg);
     MessageBox(0, msg, "L4D2VR", MB_ICONERROR | MB_OK);
 }
 
@@ -68,8 +70,6 @@ char *Game::getNetworkName(uintptr_t *entity)
     uintptr_t *GetClientClassPtr = (uintptr_t *)*(IClientNetworkableVtable + 0x8);
     uintptr_t *ClientClassPtr = (uintptr_t *)*(GetClientClassPtr + 0x1);
     char *m_pNetworkName = (char *)*(ClientClassPtr + 0x8);
-    int classID = (int)*(ClientClassPtr + 0x10);
-    std::cout << "ClassID: " << classID << std::endl;
     return m_pNetworkName;
 }
 

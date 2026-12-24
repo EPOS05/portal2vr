@@ -190,7 +190,8 @@ dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
 * **VR mod ON / OFF:** renames the mod's files to `*.vr_off` and back, so Portal 2 starts normally from Steam while it is off.
 * **Updates** (checked on start, or Advanced -> CHECK UPDATES): finds the newest GitHub release that has
   `Portal2VRComplete.zip` and both versions in its tag, and compares the launcher and mod versions separately. Only the newer part is
-  applied (the whole zip is downloaded). Settings, logs and mod files live in the `data` folder next to the launcher exe.
+  applied (the whole zip is downloaded). Settings, logs and mod files live in the `data` folder next to the launcher exe (`launcher/data` when running from
+  source, which git ignores).
 
 ```
 launcher/main.py              entry point
@@ -205,15 +206,18 @@ launcher/p2vr/updater.py      GitHub release download, verification, staging
 launcher/p2vr/modconfig.py    comment-preserving config.txt editor
 ```
 
+## Log files
+| Log | Where | What is in it |
+|---|---|---|
+| `launcher.log` | the launcher's `data` folder | what the launcher did, warnings and errors |
+| `p2vr_mod.log` | the Portal 2 folder | the VR mod's warnings and errors |
+| `portal2_d3d9.log` | the Portal 2 folder | DXVK, the graphics layer (rewritten every game run) |
+
 ## Uninstall
 1. In the launcher press **REMOVE VR MOD** (it removes the mod from your Portal 2 folder).
-2. Delete the launcher folder. Its `data` folder is the only place it writes to, so nothing is left behind.
+2. Delete the launcher folder. Its settings, logs and downloaded files are all in there.
 
 ## Troubleshooting
-If the portal gun is not in your hand after updating from an older version:
-* Set `ViewmodelPosCustomOffsetX`, `Y` and `Z` in `VR/config.txt` to `0.0`. The correction is now built in, and your
-  old values are added on top of it.
-
 If you have no audio:
 * Go to `steamapps\common\Portal 2\portal2_dlc3` and run `UpdateSoundCache.cmd`.
 

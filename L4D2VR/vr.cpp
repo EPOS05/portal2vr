@@ -236,7 +236,6 @@ void VR::CreateVRTextures()
     rndrContext->GetWindowSize(windowWidth, windowHeight);
     rndrContext->Release();
 
-    std::cout << "RenderTexture - Width: " << m_RenderWidth << ", Height: " << m_RenderHeight << "\n";
 
     m_Game->m_MaterialSystem->isGameRunning = false;
     m_Game->m_MaterialSystem->BeginRenderTargetAllocation();
@@ -1037,7 +1036,6 @@ void VR::UpdateTracking()
 
     m_HmdPosRelativeRaw = hmdPosCentered;
 
-    //std::cout << "HMD - X: " << hmdWorldPos.x << ", Y: " << hmdWorldPos.y << ", Z: " << hmdWorldPos.z << "\n";
 
     Vector hmdPosCorrected = hmdPosCentered;
     VectorPivotXY(hmdPosCorrected, { 0, 0, 0 }, m_RotationOffset.y);
@@ -1098,7 +1096,6 @@ void VR::UpdateTracking()
     Vector rightControllerPosLocal = m_RightControllerPose.TrackedDevicePos;
     QAngle rightControllerAngLocal = m_RightControllerPose.TrackedDeviceAng;
 
-    //std::cout << "Right Controller - X: " << rightControllerPosLocal.x << "Y: " << rightControllerPosLocal.y << "Z: " << rightControllerPosLocal.z << "\n";
 
     Vector hmdToController = rightControllerPosLocal - hmdPosLocal;
     //Vector rightControllerPosCorrected = hmdPosCorrected + hmdToController;
@@ -2262,7 +2259,6 @@ void VR::ParseConfigFile()
                                     const auto& defaultValue) 
     { 
         target = parseConfigEntry(userConfig, *m_Game, key, defaultValue);
-        std::cout << "Setting '" << key << "' to '" << target << "'\n";
     };
 
     // Parses a vector or angle from the config into 'target'. The XYZ coordinates
@@ -2345,7 +2341,6 @@ void VR::WaitForConfigUpdate()
                     ParseConfigFile();
                     m_SettingsReload = true;        // the panel is redrawn from the game thread, not from here
 
-                    std::cout << "Successfully reloaded 'config.txt'\n";
                 }
             }
         }

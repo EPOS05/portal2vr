@@ -10,6 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from p2vr import paths  # noqa: E402
+
 # As in the launcher itself, and before any test makes a window. Without it Windows stretches the window on a scaled
 # display (125% and up), so the tests that compare it with a screen grab fail.
 try:
@@ -22,9 +24,9 @@ else:
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
-    """Every test gets its own settings/data folder; the real %APPDATA% is never touched."""
-    data = tmp_path / "appdata"
-    monkeypatch.setenv("P2VR_DATA_DIR", str(data))
+    """Every test gets its own data folder; the checkout's launcher/data is never touched."""
+    data = tmp_path / "data"
+    monkeypatch.setattr(paths, "data_dir", lambda: (data.mkdir(parents=True, exist_ok=True), data)[1])
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     return data
 

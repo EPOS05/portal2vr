@@ -11,6 +11,7 @@
 #include "menu/settings_panel.h"
 #include "menu/config_patch.h"
 #include "menu/pointer.h"
+#include "mod_log.h"
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -25,6 +26,10 @@
 #include <vector>
 #include <sstream>
 #include <unordered_map>
+
+// Performance statistics of the menu panels, for chasing stutter. Off; remove the // below and rebuild to get them in
+// p2vr_mod.log as "stat:" lines.
+//#define P2VR_PANEL_STATS
 
 namespace
 {
@@ -62,65 +67,6 @@ double nowSeconds()
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-// The folder the launcher keeps its own logs in (%APPDATA%\\Portal2VRComplete, or P2VR_DATA_DIR if that is set), so
-// the panel's log sits next to launcher.log and is not left behind in the game folder when the mod is removed.
-// Empty if it cannot be made; the log is then simply not written.
-const std::filesystem::path &dataDir()
-{
-    static const std::filesystem::path dir = [] {
-        std::filesystem::path d;
-        char *value = nullptr;
-        size_t n = 0;
-        if (_dupenv_s(&value, &n, "P2VR_DATA_DIR") == 0 && value && *value) d = value;
-        free(value);
-        if (d.empty())
-        {
-            value = nullptr;
-            if (_dupenv_s(&value, &n, "APPDATA") == 0 && value && *value)
-            {
-                const std::filesystem::path root(value);
-                d = root / "Portal2VRComplete";
-                // Keep using the folder from before the rename if it is the only one there
-                std::error_code old;
-                if (!std::filesystem::exists(d, old) && std::filesystem::is_directory(root / "Portal2VRLauncher", old))
-                    d = root / "Portal2VRLauncher";
-            }
-            free(value);
-        }
-        if (!d.empty())
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(d, ec);
-            if (ec) d.clear();
-        }
-        return d;
-    }();
-    return dir;
-}
-
-// settings_panel.log in that folder: the console is not visible in VR, and when the panel stops updating, what
-// SteamVR answered right before is the thing to look at. A new game run starts with a marker line, and the file
-// starts over once it is bigger than 512 KB.
-void panelLog(const std::string &line)
-{
-    static const double start = nowSeconds();
-    static std::ofstream f = [] {
-        std::ofstream out;
-        if (dataDir().empty()) return out;
-        const std::filesystem::path path = dataDir() / "settings_panel.log";
-        std::error_code ec;
-        const auto size = std::filesystem::exists(path, ec) ? std::filesystem::file_size(path, ec) : 0;
-        out.open(path, size > 512 * 1024 ? std::ios::trunc : std::ios::app);
-        if (out) out << "---- game started (built " __DATE__ " " __TIME__ ") ----\n";
-        return out;
-    }();
-    if (!f) return;
-    char t[32];
-    snprintf(t, sizeof(t), "[%8.1f] ", nowSeconds() - start);
-    f << t << line << "\n";
-    f.flush();
-}
-
 // --- how the pictures reach SteamVR ------------------------------------------------------------------------------------
 // Every picture goes in with SetOverlayRaw. SteamVR answers each one with a VREvent_ImageLoaded (or ImageFailed) event
 // for that overlay, and if those events are never read it starts refusing every picture (RequestFailed, error 23)
@@ -130,29 +76,32 @@ vr::EVROverlayError sendPicture(vr::IVROverlay *overlay, vr::VROverlayHandle_t h
     return overlay->SetOverlayRaw(h, (void *)c.data(), c.width(), c.height(), 4);
 }
 
-// Reads and drops the events of an overlay, ImageLoaded / ImageFailed above all. Returns how many there were.
-int g_imageEvents = 0, g_imageFailed = 0;
-
-// How long the panel's own work took (drawing the pictures that changed and comparing them with the ones SteamVR
-// already has), as opposed to the SteamVR call that is timed per upload. The slowest one is in the log.
-double g_maxUpdateMs = 0;
+#ifdef P2VR_PANEL_STATS
+int g_uploads = 0, g_uploadsTotal = 0;      // pictures sent since the panel was last opened, and in this game run
+int g_imageEvents = 0;                      // ImageLoaded events read
+double g_maxUploadMs = 0;                   // slowest SetOverlayRaw call
+double g_maxUpdateMs = 0;                   // slowest redraw of the panel's own pictures
 std::string msText(double ms)
 {
     char t[16];
     snprintf(t, sizeof(t), "%.1f", ms);
     return t;
 }
+#endif
+
+// Reads and drops the events of an overlay, ImageLoaded / ImageFailed above all.
 void drainImageEvents(vr::IVROverlay *overlay, vr::VROverlayHandle_t h)
 {
     if (h == vr::k_ulOverlayHandleInvalid) return;
     vr::VREvent_t ev;
+    static int failed = 0;
     while (overlay->PollNextOverlayEvent(h, &ev, sizeof(ev)))
     {
+#ifdef P2VR_PANEL_STATS
         if (ev.eventType == vr::VREvent_ImageLoaded) ++g_imageEvents;
-        else if (ev.eventType == vr::VREvent_ImageFailed)
-        {
-            if (++g_imageFailed <= 10) panelLog("SteamVR could not load a picture (ImageFailed event)");
-        }
+#endif
+        if (ev.eventType == vr::VREvent_ImageFailed && ++failed <= 10)
+            modLog("menu", "error: SteamVR could not load a picture (ImageFailed event)");
     }
 }
 // Overlays that got a picture lately, and until when their events are read (the events arrive a little later)
@@ -478,7 +427,7 @@ void VR::CreateSettingsLayer(int l)
         const std::string key = "P2VRSettings" + std::to_string(l) + (b ? "B" : "A");
         const vr::EVROverlayError cerr = m_Overlay->CreateOverlay(key.c_str(), "Portal 2 VR Complete Settings", &m_SettingsHandles[l][b]);
         if (cerr != vr::VROverlayError_None)
-            panelLog("CreateOverlay " + key + " failed (error " + std::to_string((int)cerr) + ")");
+            modLog("menu", "error: CreateOverlay " + key + " failed (error " + std::to_string((int)cerr) + ")");
         m_Overlay->SetOverlayWidthInMeters(m_SettingsHandles[l][b], kPanelWidthMeters);
         m_Overlay->SetOverlaySortOrder(m_SettingsHandles[l][b], 20 + layerTier(l));        // above the menu overlay
 
@@ -513,8 +462,10 @@ void VR::HideSettingsLayer(int l, bool forgetPicture)
 // Opening the panel: every picture is sent again into the (existing) overlays, a few per frame.
 void VR::PrepareSettingsLayers()
 {
-    panelLog("panel opened (uploads since last time: " + std::to_string(m_SettingsUploads) + ", total " + std::to_string(m_SettingsUploadsTotal) + ")");
-    m_SettingsUploads = 0;
+#ifdef P2VR_PANEL_STATS
+    modLog("menu", "stat: panel opened (uploads since last time: " + std::to_string(g_uploads) + ", total " + std::to_string(g_uploadsTotal) + ")");
+    g_uploads = 0;
+#endif
     // A hidden overlay keeps its picture, so reopening sends only what changed. Only the very first open sends everything.
     static bool firstOpen = true;
     for (int l = 0; l < kSettingsLayerCount; ++l)
@@ -699,12 +650,14 @@ static void showBackdrop(vr::IVROverlay *overlay, IDirect3DDevice9 *device, cons
         waiting = false;
         const int act = menu::menuAct();
         const std::string path = "portal2\\media\\menu_act0" + std::to_string(act) + ".bik";
-        panelLog("menu video: act " + std::to_string(act) + " (as recorded by the game)");
+#ifdef P2VR_PANEL_STATS
+        modLog("menu", "stat: menu video, act " + std::to_string(act) + " (as recorded by the game)");
+#endif
         if (g_movie.open(path))
             overlay->ClearOverlayTexture(g_backdrop);
         else
         {
-            panelLog("menu video not available: " + path + " (" + g_movie.error() + ")");
+            modLog("menu", "warning: menu video not available: " + path + " (" + g_movie.error() + ")");
             still(menu::Picture());
         }
     }
@@ -723,7 +676,7 @@ static void showBackdrop(vr::IVROverlay *overlay, IDirect3DDevice9 *device, cons
             overlay->ShowOverlay(g_backdrop);
         else
         {
-            panelLog("menu video texture refused (error " + std::to_string((int)error) + ")");
+            modLog("menu", "error: menu video texture refused (error " + std::to_string((int)error) + ")");
             still(menu::Picture());
         }
     }
@@ -924,7 +877,8 @@ void VR::AnimateSettingsPanel()
             if (redraw && !showAssembly(m_Overlay, device, m_SettingsSpace, m_SettingsPose, g_oldScreen, g_newScreen,
                                         m_Slide, g_disassembling))
             {
-                panelLog("menu transition not available");
+                static int unavailable = 0;          // could repeat every frame of a transition
+                if (++unavailable <= 10) modLog("menu", "warning: menu transition not available");
                 hideAssembly(m_Overlay);
             }
             if (device) device->Release();
@@ -1071,28 +1025,34 @@ void VR::UploadSettingsLayers()
         const int back = copies == 2 && m_SettingsUploaded[l] ? 1 - m_SettingsFront[l] : m_SettingsFront[l];
         const vr::VROverlayHandle_t h = m_SettingsHandles[l][back];
         placeLayer(m_Overlay, h, m_SettingsSpace, m_SettingsPose, layer, layerTier(l), restingSlide(m_Slide), m_SettingsPanel->navigationDirection());
+#ifdef P2VR_PANEL_STATS
         const double t0 = nowSeconds();
+#endif
         const vr::EVROverlayError err = sendPicture(m_Overlay, h, layer.canvas);
         g_drainUntil[l][back] = nowSeconds() + 1.5;
+#ifdef P2VR_PANEL_STATS
         const double ms = (nowSeconds() - t0) * 1000.0;
-        if (ms > m_SettingsMaxUploadMs) m_SettingsMaxUploadMs = ms;
+        if (ms > g_maxUploadMs) g_maxUploadMs = ms;
         if (ms > 15.0)
-            panelLog("slow upload: layer " + std::to_string(l) + " took " + std::to_string((int)ms) + " ms");
+            modLog("menu", "stat: slow upload, layer " + std::to_string(l) + " took " + std::to_string((int)ms) + " ms");
+#endif
         if (err != vr::VROverlayError_None)
         {
             ++m_SettingsFails[l];
             m_SettingsLastUpload[l] = nowSeconds();          // try again in 0.2 s, not every frame
             static int refused = 0;
             if (++refused <= 20 || refused % 200 == 0)
-                panelLog("SteamVR refused layer " + std::to_string(l) + " (error " + std::to_string((int)err) + "), refusals so far " + std::to_string(refused));
+                modLog("menu", "error: SteamVR refused layer " + std::to_string(l) + " (error " + std::to_string((int)err) + "), refusals so far " + std::to_string(refused));
             continue;
         }
         m_SettingsFails[l] = 0;
         m_SettingsLastUpload[l] = nowSeconds();
         sent += bytes;
-        ++m_SettingsUploads;
-        if (++m_SettingsUploadsTotal % 100 == 0)
-            panelLog("uploads so far: " + std::to_string(m_SettingsUploadsTotal) + ", slowest " + std::to_string((int)m_SettingsMaxUploadMs) + " ms, image events read " + std::to_string(g_imageEvents) + ", slowest panel update " + msText(g_maxUpdateMs) + " ms");
+#ifdef P2VR_PANEL_STATS
+        ++g_uploads;
+        if (++g_uploadsTotal % 100 == 0)
+            modLog("menu", "stat: uploads so far " + std::to_string(g_uploadsTotal) + ", slowest " + std::to_string((int)g_maxUploadMs) + " ms, image events read " + std::to_string(g_imageEvents) + ", slowest panel update " + msText(g_maxUpdateMs) + " ms");
+#endif
         layer.pixels = false;
 
         if (copies == 2 && m_SettingsUploaded[l] && m_SettingsShown[l])
@@ -1298,16 +1258,20 @@ void VR::UpdateSettingsPanel(bool menuOpen)
         FollowSettingsPanel();
 
     m_SettingsPanel->tick(nowSeconds());
+#ifdef P2VR_PANEL_STATS
     const double updateStart = nowSeconds();
+#endif
     // Both animations start from the screen being left, so keep its picture before it is redrawn.
     if (m_NavSeen != m_SettingsPanel->navigation())
         m_SettingsPanel->compose(g_oldScreen);
     if (m_SettingsPanel->update()) g_newStale = true;
+#ifdef P2VR_PANEL_STATS
     const double updateMs = (nowSeconds() - updateStart) * 1000.0;
     if (updateMs > g_maxUpdateMs) g_maxUpdateMs = updateMs;
     static int slowUpdates = 0;
     if (updateMs > 5.0 && ++slowUpdates <= 20)
-        panelLog("slow panel update: " + msText(updateMs) + " ms");
+        modLog("menu", "stat: slow panel update, " + msText(updateMs) + " ms");
+#endif
     AnimateSettingsPanel();         // hides a new screen before its first picture is sent
     UploadSettingsLayers();
     PlayMenuCue();
