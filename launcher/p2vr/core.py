@@ -85,6 +85,7 @@ class LauncherCore:
         self.log_lines: Deque[LogLine] = deque(maxlen=500)
         self.log_version = 0
         self.busy: Optional[str] = None
+        self.checking = False                       # looking for updates, beside (never instead of) a task
         self.progress: Optional[float] = None       # 0..1, None = idle / indeterminate
         self.progress_text = ""
         self.procs: Dict[str, bool] = {"steam": False, "steamvr": False, "portal2": False}
@@ -320,19 +321,41 @@ class LauncherCore:
         return self.latest_release
 
     def check_update(self, on_done=None) -> bool:
-        return self.start_task("Checking for updates", lambda: self.check_update_now(), on_done)
+        """Look for updates in the background. Not a task: on a slow connection you can still install and play."""
+        with self._lock:
+            if self.checking:
+                return False
+            self.checking = True
+
+        def runner() -> None:
+            try:
+                self.check_update_now()
+            except Exception as exc:
+                log.exception("Update check failed")
+                self.log(f"Update check failed: {exc}", "warn")
+            finally:
+                with self._lock:
+                    self.checking = False
+                if on_done:
+                    try:
+                        on_done()
+                    except Exception:
+                        log.exception("on_done failed")
+
+        threading.Thread(target=runner, name="p2vr-update-check", daemon=True).start()
+        return True
 
     def update_mod_now(self) -> None:
         """Download the newest release and apply only what is newer: mod files, launcher, or both."""
         self.status(force=True)
         if not self.latest_release:
             self.latest_release, self.latest_launcher = fetch_bundle(self.settings.include_prereleases)
-        rel = self.latest_release
+        rel, newest_launcher = self.latest_release, self.latest_launcher   # a check may replace these meanwhile
         mod = self.update_available() or self.status().state == ModState.NO_SOURCE
         launcher = self.launcher_update_available()
         replace = launcher and selfupdate.supported()
         if launcher and not replace:
-            self.manual_update_page = self.latest_launcher.page
+            self.manual_update_page = newest_launcher.page
             self.log("This launcher can't replace itself here: download the new one from the release page.", "warn")
         if not (mod or replace):
             return

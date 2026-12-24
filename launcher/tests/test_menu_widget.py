@@ -125,7 +125,7 @@ def test_advanced_reset_options_restores_every_option(root):
                           back=lambda: None,
                           core=SimpleNamespace(settings=s, game_dir=None, update_setting=lambda *a: None, busy=False,
                                                latest_release=None, latest_launcher=None,
-                                               update_available=lambda: False, launcher_update_available=lambda: False))
+                                               update_available=lambda: False, launcher_update_available=lambda: False, checking=False))
     dlg = AdvancedScreen(win)
     assert dlg.vals == {"steam": True, "check": False, "pre": False, "keep": False}
     dlg.reset()

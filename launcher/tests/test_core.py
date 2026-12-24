@@ -8,6 +8,7 @@ import pytest
 
 from p2vr import paths
 from p2vr.core import LauncherCore, version_key
+from p2vr.updater import UpdateError
 from p2vr.installer import ModState
 from p2vr.settings import DEFAULT_LAUNCH_OPTIONS, Settings
 
@@ -175,6 +176,28 @@ def test_second_task_is_rejected_while_busy(core):
     assert not core.start_task("other", lambda: None)
     gate.set()
     wait(core)
+
+
+def test_a_slow_update_check_blocks_nothing(core, monkeypatch):
+    import threading
+    gate = threading.Event()
+
+    def slow(*args, **kwargs):
+        gate.wait(10)
+        raise UpdateError("offline")
+
+    monkeypatch.setattr("p2vr.core.fetch_bundle", slow)
+    assert core.check_update()
+    assert core.checking and not core.busy
+    assert not core.check_update()                  # one check at a time
+    assert core.start_task("Installing", lambda: None)
+    wait(core)
+    assert core.checking                            # still waiting for the network, and it held nothing up
+    gate.set()
+    end = time.time() + 10
+    while core.checking and time.time() < end:
+        time.sleep(0.02)
+    assert not core.checking and core.update_error == "offline"
 
 
 def test_task_exception_is_reported_not_raised(core):

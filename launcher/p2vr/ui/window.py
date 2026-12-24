@@ -1205,7 +1205,7 @@ class LauncherWindow:
                     core.manual_update_page = None
                 if not self.wipe.busy:                  # redrawing underneath would make the tiles stutter
                     self.refresh()
-                if announce and not core.busy:          # the check on start just finished: once only
+                if announce and not core.checking:      # the check on start just finished: once only
                     announce = False
                     if self.update_found() and not core.procs.get("portal2"):
                         self.bring_to_front()
@@ -1239,6 +1239,8 @@ class AdvancedScreen(tk.Frame):
         self.entry = TextBox(self.menu, (FONT, -px(21)), s.launch_options)
         self._checked = False       # CHECK UPDATES was pressed: the button shows the result
         self._render()
+        if win.core.checking:       # the check on start is still going: redraw the button when it is done
+            self._wait_for_check(leave=False)
 
     def _toggle(self, key: str, label: str) -> MenuRow:
         return MenuRow(label, kind="toggle", on=self.vals[key], click=lambda: self._flip(key))
@@ -1252,7 +1254,7 @@ class AdvancedScreen(tk.Frame):
         core = self.core
         rows.append(MenuRow("Folders", buttons=[("GAME", self.open_game, bool(core.game_dir)),
                                                 ("LOGS", lambda: open_folder(paths.data_dir()), True)]))
-        rows.append(MenuRow("Project", buttons=[(self._check_text(), self.check, not core.busy),
+        rows.append(MenuRow("Project", buttons=[(self._check_text(), self.check, not (core.busy or core.checking)),
                                                 ("GITHUB", lambda: open_url(GITHUB_URL), True)]))
         buttons = [[MenuButton("SAVE", self.save, primary=True), MenuButton("CANCEL", self.win.back),
                     MenuButton("RESET OPTIONS", self.reset)]]
@@ -1264,10 +1266,10 @@ class AdvancedScreen(tk.Frame):
 
     def _check_text(self) -> str:
         c = self.core
+        if c.checking:
+            return "CHECKING..."
         if not self._checked:
             return "CHECK UPDATES"
-        if c.busy:
-            return "CHECKING..."
         if (c.latest_release is not None and c.update_available()) or c.launcher_update_available():
             return "UPDATE FOUND"
         return "CHECK FAILED" if c.update_error else "UP TO DATE"
@@ -1277,16 +1279,16 @@ class AdvancedScreen(tk.Frame):
         self._render()
         self._wait_for_check()
 
-    def _wait_for_check(self) -> None:
+    def _wait_for_check(self, leave: bool = True) -> None:
         """Show the result once the background check is done (this screen only redraws when told to)."""
         try:
             if not self.winfo_exists():
                 return
-            if self.core.busy:
-                self.after(300, self._wait_for_check)
+            if self.core.checking:
+                self.after(300, self._wait_for_check, leave)
             else:
                 self._render()
-                if self.win.update_found() and not self._unsaved():
+                if leave and self.win.update_found() and not self._unsaved():
                     self.win.back()                    # the update button is on the status screen
                     self.win.bring_to_front()
         except tk.TclError:
