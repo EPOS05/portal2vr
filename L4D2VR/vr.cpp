@@ -1450,6 +1450,20 @@ namespace
         using CTraceFilterSkipOne::CTraceFilterSkipOne;
         TraceType GetTraceType() const override { return TraceType::TRACE_ENTITIES_ONLY; }
     };
+
+    // For the server's trace while you carry something: its copy of that object lags behind yours, so it could
+    // turn up in front of the hand and count as a wall.
+    template <class Base> class CTraceFilterSkipCarried : public Base
+    {
+    public:
+        CTraceFilterSkipCarried(IHandleEntity *passEntity, const void *carried) : Base(passEntity), m_pCarried(carried) {}
+        bool ShouldHitEntity(IHandleEntity *entity, int contentsMask) override
+        {
+            return entity != m_pCarried && Base::ShouldHitEntity(entity, contentsMask);
+        }
+    private:
+        const void *m_pCarried;
+    };
 }
 
 // ---------------------------------------------------------------- Gun against walls
@@ -1509,13 +1523,14 @@ void VR::TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &t
     // client's then. (Turning collision off altogether let the gun go through things and jump back.)
     if (GetTickCount() - m_VerticalMoveTick < 250)
         return;
-    CTraceFilterSkipOne serverFilter((IHandleEntity*)m_ServerPlayer);
+    const void *carried = held ? Hooks::m_CarriedServer.load() : nullptr;
+    CTraceFilterSkipCarried<CTraceFilterSkipOne> serverFilter((IHandleEntity*)m_ServerPlayer, carried);
     CGameTrace server;
     m_Game->m_EngineTraceServer->TraceRay(copy, kGunSolidMask, &serverFilter, &server);
 
     // A door may only block players (player clip), like the check for your head counts. Ask that of objects only,
     // so the level's invisible player walls don't stop the gun.
-    CTraceFilterEntitiesSkipOne objectFilter((IHandleEntity*)m_ServerPlayer);
+    CTraceFilterSkipCarried<CTraceFilterEntitiesSkipOne> objectFilter((IHandleEntity*)m_ServerPlayer, carried);
     CGameTrace object;
     m_Game->m_EngineTraceServer->TraceRay(copy, kGunSolidMask | 0x10000, &objectFilter, &object);
     if (!object.startsolid && (server.startsolid || object.fraction < server.fraction))
@@ -1533,6 +1548,8 @@ void VR::TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &t
     trace = server;
 }
 
+QAngle TransformAnglesToWorldSpace(const QAngle& angles, const matrix3x4_t& parentMatrix);
+
 void VR::UpdateHeldObject(void *localPlayer)
 {
     void *held = Hooks::GetHeldObject ? Hooks::GetHeldObject(localPlayer) : nullptr;
@@ -1543,9 +1560,13 @@ void VR::UpdateHeldObject(void *localPlayer)
     {
         fastPathOff = held != nullptr;
         m_Game->SetConVar("cl_modelfastpath", fastPathOff ? 0 : 1);
+        m_Game->SetConVar("cl_tlucfastpath", fastPathOff ? 0 : 1);     // see-through parts, like a cube's glass
     }
 
     m_HeldRenderable = nullptr;
+    m_HeldEntity = held;
+    if (!held)
+        m_HeldPortalValid = false;
     // Only while the server's carry code (yours: single player or hosting) is holding it out in front of the hand.
     if (!held || GetTickCount() - Hooks::m_CarryTick > 200)
         return;
@@ -1557,8 +1578,16 @@ void VR::UpdateHeldObject(void *localPlayer)
     Vector at = hand + forward * Hooks::m_CarryDistance.load();
 
     VMatrix unused;
-    if (PortalBetween(hand, unused) || PortalBetween(at, unused))
+    if (PortalBetween(hand, unused))
         return;
+
+    VMatrix portal;
+    m_HeldReachesPortal = PortalBetween(at, portal, held);
+    if (m_HeldReachesPortal)
+    {
+        m_HeldPortal = portal;
+        m_HeldPortalValid = true;
+    }
 
     // Not into walls.
     const float half = std::clamp(Hooks::m_CarryRadius * 0.5f, 6.0f, 18.0f);
@@ -1566,12 +1595,17 @@ void VR::UpdateHeldObject(void *localPlayer)
     ray.Init(hand, at, Vector(-half, -half, -half), Vector(half, half, half));
     CGameTrace trace;
     TraceGun(ray, localPlayer, held, trace);
-    if (!trace.startsolid && trace.fraction < 1.0f)
-        at = trace.endpos;
+    if (!m_HeldReachesPortal && !trace.startsolid && trace.fraction < 1.0f)
+        at = trace.endpos;      // the wall behind a portal is no wall
 
     m_HeldDrawAt = at;
     m_HeldDrawTurned = Hooks::m_CarryAimed;
     m_HeldDrawAngles = QAngle(pointing.x, pointing.y, 0.0f);
+    if (m_HeldPortalValid)
+    {
+        m_HeldFarAt = m_HeldPortal * at;
+        m_HeldFarAngles = TransformAnglesToWorldSpace(m_HeldDrawAngles, m_HeldPortal.As3x4());
+    }
     m_HeldRenderable = static_cast<uint8_t *>(held) + 4;    // C_BaseEntity's IClientRenderable
 }
 
@@ -1700,7 +1734,7 @@ Vector VR::GetViewOriginRight(Vector setupOrigin)
 
 // Is there a portal between the body and this point, i.e. has a hand or the head gone through it?
 // If so, `matrix` takes positions on this side to the other side.
-bool VR::PortalBetween(const Vector &point, VMatrix &matrix)
+bool VR::PortalBetween(const Vector &point, VMatrix &matrix, const void *skip)
 {
     if (!m_RoomScalePortals)
         return false;
@@ -1710,10 +1744,12 @@ bool VR::PortalBetween(const Vector &point, VMatrix &matrix)
         return false;
 
     CTraceFilterSkipNPCsAndPlayers filter((IHandleEntity*)player, 0);
+    CTraceFilterGun carrying(player, nullptr, const_cast<void *>(skip));    // the object in your hand is no wall
+    CTraceFilter *used = skip ? static_cast<CTraceFilter *>(&carrying) : &filter;
     Ray_t ray;
     ray.Init(m_SetupOrigin, point);
     CGameTrace trace;
-    m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT | MASK_SHOT_HULL, &filter, &trace);
+    m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT | MASK_SHOT_HULL, used, &trace);
     if (!trace.DidHit())
         return false;
 

@@ -1154,8 +1154,8 @@ void VR::PlayMenuCue()
     switch (m_SettingsPanel->takeCue())
     {
     case Cue::Focus: m_Vgui.PlayUiSound("UI/menu_focus.wav"); MenuPulse(m_MenuHand, 0.01f, 0.16f); break;
-    case Cue::Accept: m_Vgui.PlayUiSound("UI/menu_accept.wav"); MenuPulse(m_MenuHand, 0.07f, 0.9f); break;
-    case Cue::Back: m_Vgui.PlayUiSound("UI/menu_back.wav"); MenuPulse(m_MenuHand, 0.05f, 0.65f); break;
+    case Cue::Accept: m_Vgui.PlayUiSound("UI/menu_accept.wav"); MenuPulse(m_MenuHand, 0.055f, 0.74f); break;
+    case Cue::Back: m_Vgui.PlayUiSound("UI/menu_back.wav"); MenuPulse(m_MenuHand, 0.045f, 0.55f); break;
     case Cue::Invalid: m_Vgui.PlayUiSound("UI/menu_invalid.wav"); MenuPulse(m_MenuHand, 0.055f, 0.28f); break;
     case Cue::None: break;
     }
@@ -1476,7 +1476,7 @@ bool VR::ProcessSettingsInput()
                 else
                     m_SettingsOpen = true;
                 m_Vgui.PlayUiSound("UI/menu_accept.wav");
-                MenuPulse(m_MenuHand, 0.07f, 0.9f);
+                MenuPulse(m_MenuHand, 0.055f, 0.74f);
             }
         }
     }

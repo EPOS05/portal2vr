@@ -267,8 +267,15 @@ public:
 	// The carried object is drawn at your hand, set each frame by UpdateHeldObject.
 	void UpdateHeldObject(void *localPlayer);
 	void *m_HeldRenderable = nullptr;
+	void *m_HeldEntity = nullptr;
 	Vector m_HeldDrawAt;
 	QAngle m_HeldDrawAngles;
+	// The same place seen from the other side of a portal the object is going through.
+	VMatrix m_HeldPortal;
+	bool m_HeldPortalValid = false;
+	bool m_HeldReachesPortal = false;		// the hand holds it past a portal's surface right now
+	Vector m_HeldFarAt;
+	QAngle m_HeldFarAngles;
 	bool m_HeldDrawTurned = false;			// also turned with the hand (redirection cube)
 	float m_HeldObjectGap = 20.0f;			// config "HeldObjectGap": carried objects sit their own size plus this away
 
@@ -420,7 +427,7 @@ public:
 	void UpdateTracking();
 	Vector GetViewAngle();
 	Vector GetViewOrigin(Vector setupOrigin);
-	bool PortalBetween(const Vector &point, VMatrix &matrix);
+	bool PortalBetween(const Vector &point, VMatrix &matrix, const void *skip = nullptr);
 	void ShotThroughPortal(Vector &start, Vector &direction);
 	bool EyeNearPortal(const Vector &eye, bool through);
 	bool m_HideOwnModel = false;			// set while drawing a view that looks through a portal

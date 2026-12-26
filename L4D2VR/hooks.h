@@ -293,6 +293,7 @@ public:
 	static inline std::atomic<float> m_CarryRadius{ 0.0f };
 	static inline std::atomic<unsigned long> m_CarryTick{ 0 };
 	static inline std::atomic<bool> m_CarryAimed{ false };
+	static inline std::atomic<const void *> m_CarriedServer{ nullptr };	// only ever compared
 	static inline Hook<tUpdateControlPoint> hkUpdateControlPoint;
 	typedef int(__thiscall *tDrawEffect)(void *, int, const void *);
 	static inline Hook<tDrawEffect> hkDrawEffect;
@@ -323,7 +324,8 @@ public:
 	static int __fastcall dDrawWorldGun(void *ecx, void *edx, int flags, const void *instance);
 	static bool __fastcall dIsRenderingPortal(void *ecx, void *edx);
 	static int PortalViewDepth();
-	static void DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
+	static void DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info,
+		const ModelRenderInfo_t &base, const Vector &target, const QAngle *turn, void *pCustomBoneToWorld);
 	static void DrawThroughPortal(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dDrawModelExecute(void *ecx, void* edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dPushRenderTargetAndViewport(void *ecx, void *edx, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);

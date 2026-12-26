@@ -1,3 +1,4 @@
+#include <set>
 #include "hooks.h"
 #include "menu/settings_panel.h"
 #include "mod_log.h"
@@ -907,7 +908,8 @@ static void PlaceMatrix(const Vector &origin, const QAngle &angles, matrix3x4_t 
 
 // The carried object. The real one is a physics body that follows your hand a few server ticks late and in uneven
 // steps, which showed as trailing and stutter. Draw it where your hand has it now instead, by moving its bones.
-void Hooks::DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
+void Hooks::DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info,
+	const ModelRenderInfo_t &base, const Vector &target, const QAngle *turn, void *pCustomBoneToWorld)
 {
 	constexpr int kMaxBones = 256;
 	const uint8_t *studio = state ? *static_cast<const uint8_t *const *>(state) : nullptr;
@@ -918,8 +920,8 @@ void Hooks::DrawAtHand(void *ecx, void *renderContext, void *state, const ModelR
 
 	// The change that takes the object from where the game has it to where your hand has it.
 	matrix3x4_t from, to, back, change;
-	PlaceMatrix(info.origin, info.angles, from);
-	PlaceMatrix(m_VR->m_HeldDrawAt, m_VR->m_HeldDrawTurned ? m_VR->m_HeldDrawAngles : info.angles, to);
+	PlaceMatrix(base.origin, base.angles, from);
+	PlaceMatrix(target, turn ? *turn : base.angles, to);
 	const float *f = reinterpret_cast<const float *>(&from);
 	float *inverse = reinterpret_cast<float *>(&back);
 	for (int row = 0; row < 3; ++row)
@@ -943,7 +945,7 @@ void Hooks::DrawAtHand(void *ecx, void *renderContext, void *state, const ModelR
 	}
 
 	ModelRenderInfo_t there = info;
-	there.origin = m_VR->m_HeldDrawAt;
+	there.origin = target + (info.origin - base.origin);
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, there, moved);
 }
 
@@ -1326,8 +1328,61 @@ void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *s
 	if (name && strstr(name, "v_portalgun"))
 		m_GunDrawn = true;
 
-	if (m_VR->m_HeldRenderable && info.pRenderable == m_VR->m_HeldRenderable)
-		return DrawAtHand(ecx, renderContext, state, info, pCustomBoneToWorld);
+	if (m_VR->m_HeldRenderable)
+	{
+		// Where the game has the carried object, to recognise parts of it that are models of their own.
+		static Vector carriedAt;
+		static const void *carried = nullptr;
+		const auto squaredTo = [](const Vector &a, const Vector &b) {
+			const Vector d = a - b;
+			return d.x * d.x + d.y * d.y + d.z * d.z;
+		};
+		static const model_t *carriedModel = nullptr;
+		static bool carriedFar = false;		// the game has it on the other side of the portal from your hand
+
+		// Draws it on this side of the portal, or where this side comes out.
+		const auto draw = [&](const ModelRenderInfo_t &base, bool beyond) {
+			const Vector &to = beyond ? m_VR->m_HeldFarAt : m_VR->m_HeldDrawAt;
+			const QAngle *turn = !m_VR->m_HeldDrawTurned ? nullptr
+				: beyond ? &m_VR->m_HeldFarAngles : &m_VR->m_HeldDrawAngles;
+			DrawAtHand(ecx, renderContext, state, info, base, to, turn, pCustomBoneToWorld);
+		};
+
+		if (info.pRenderable == m_VR->m_HeldRenderable)
+		{
+			carriedAt = info.origin;
+			carried = m_VR->m_HeldRenderable;
+			carriedModel = info.pModel;
+			carriedFar = m_VR->m_HeldPortalValid
+				&& squaredTo(info.origin, m_VR->m_HeldFarAt) < squaredTo(info.origin, m_VR->m_HeldDrawAt);
+			if (!carriedFar && !m_VR->m_HeldReachesPortal)
+				m_VR->m_HeldPortalValid = false;	// back on your side
+			return draw(info, carriedFar);
+		}
+		// The game's second copy of an object that is halfway through a portal: exactly where the portal puts it.
+		if (carried == m_VR->m_HeldRenderable && m_VR->m_HeldPortalValid && info.pModel == carriedModel)
+		{
+			const Vector there = m_VR->m_HeldPortal * carriedAt;
+			const bool fromHere = squaredTo(info.origin, there) < 8.0f * 8.0f;
+			if (fromHere || squaredTo(m_VR->m_HeldPortal * info.origin, carriedAt) < 8.0f * 8.0f)
+				return draw(info, !carriedFar);
+		}
+		if (carried == m_VR->m_HeldRenderable)
+		{
+			const Vector apart = info.origin - carriedAt;
+			const float squared = apart.x * apart.x + apart.y * apart.y + apart.z * apart.z;
+			// Noted once per model in the log, in case a part is still left behind.
+			static std::set<std::string> noted;
+			if (name && squared < 40.0f * 40.0f && noted.size() < 30 && noted.insert(name).second)
+				modLog("mod", "Near the carried object: " + std::string(name) + ", " + std::to_string(sqrtf(squared)));
+			if (squared < 1.0f)     // sits exactly on it, so it belongs to it
+			{
+				ModelRenderInfo_t base = info;
+				base.origin = carriedAt;
+				return draw(base, carriedFar);
+			}
+		}
+	}
 
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
 }
@@ -1734,30 +1789,69 @@ void __fastcall Hooks::dSetCarryTarget(void *ecx, void *edx, const Vector *posit
 		const float x = target.x - hand.x, y = target.y - hand.y, z = target.z - hand.z;
 		const float distance = sqrtf(x * x + y * y + z * z);
 		const float along = x * forward.x + y * forward.y + z * forward.z;
+		// The game's own target lies out in front of the hand. It doesn't when you look elsewhere, or when the
+		// object is on the far side of a portal.
+		const bool ahead = distance > 0.1f && distance < 250.0f && along > distance * 0.7f;
 
-		// Only a target out in front of the hand: one carried through a portal lies somewhere else entirely.
-		if (distance > 0.1f && distance < 250.0f && along > distance * 0.7f)
+		// The object's size (its collision radius), so big things are held further out than small ones.
+		float radius = s_Carried ? *reinterpret_cast<const float *>(s_Carried + 0x10C) : 34.0f;
+		if (!(radius > 8.0f && radius < 80.0f))
+			radius = 34.0f;
+		float held = (std::max)(radius + m_VR->m_HeldObjectGap, 8.0f);
+		if (ahead)
+			held = (std::min)(held, distance);	// closer only when the game pulled it in, for a wall in the way
+		const Vector inHand(hand.x + forward.x * held, hand.y + forward.y * held, hand.z + forward.z * held);
+
+		// The portal the object is going through, kept while it is on the far side.
+		static thread_local const uint8_t *portalObject = nullptr;
+		static thread_local VMatrix portal;
+		if (portalObject != s_Carried)
+			portalObject = nullptr;
+		VMatrix found;
+		const bool reaches = s_Carried && m_VR->PortalBetween(inHand, found, m_VR->m_HeldEntity);
+		if (reaches)
 		{
-			// The object's size (its collision radius), so big things are held further out than small ones.
-			float radius = s_Carried ? *reinterpret_cast<const float *>(s_Carried + 0x10C) : 34.0f;
-			if (!(radius > 8.0f && radius < 80.0f))
-				radius = 34.0f;
+			portal = found;
+			portalObject = s_Carried;
+		}
 
-			// Closer only when the game pulled it in, for a wall in the way.
-			const float held = (std::min)((std::max)(radius + m_VR->m_HeldObjectGap, 8.0f), distance);
-			target.x = hand.x + forward.x * held;
-			target.y = hand.y + forward.y * held;
-			target.z = hand.z + forward.z * held;
+		// Where the object really is, from its transform.
+		Vector object = inHand;
+		if (s_Carried)
+		{
+			const float *transform = reinterpret_cast<const float *>(s_Carried + 0x184);
+			object = Vector(transform[3], transform[7], transform[11]);
+		}
+		const auto squaredTo = [&object](const Vector &point) {
+			const Vector d = point - object;
+			return d.x * d.x + d.y * d.y + d.z * d.z;
+		};
+
+		const Vector farSide = portalObject ? portal * inHand : inHand;
+		const bool beyond = portalObject && squaredTo(farSide) < squaredTo(inHand);
+		if (!beyond && !reaches)
+			portalObject = nullptr;
+
+		if (beyond || reaches || ahead || squaredTo(inHand) < 100.0f * 100.0f)
+		{
+			target = beyond ? farSide : inHand;
+			if (beyond)
+				facing = TransformAnglesToWorldSpace(facing, portal.As3x4());
 
 			// A redirection cube sends the laser exactly where the hand points.
 			if (s_CarriedIsAimed)
+			{
 				facing = QAngle(pointing.x, pointing.y, 0.0f);
+				if (beyond)
+					facing = TransformAnglesToWorldSpace(facing, portal.As3x4());
+			}
 
 			if (EntityIndex(s_Carrier) == m_Game->m_EngineClient->GetLocalPlayer())
 			{
 				m_CarryDistance = held;
 				m_CarryRadius = radius;
 				m_CarryAimed = s_CarriedIsAimed;
+				m_CarriedServer = s_Carried;
 				m_CarryTick = GetTickCount();
 			}
 
