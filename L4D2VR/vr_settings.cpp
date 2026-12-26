@@ -134,11 +134,14 @@ public:
         b("6DOF", vr->m_6DOF);
         b("RoomScale", vr->m_RoomScale);
         b("RoomScalePortals", vr->m_RoomScalePortals);
-        b("SteadyGun", vr->m_SteadyGun);
         b("GunCollision", vr->m_GunCollision);
         b("PauseMenuVR", vr->m_PauseMenuVR);
         f("MenuDistance", vr->m_MenuDistance);
         f("CrosshairSize", vr->m_CrosshairSize);
+        f("HapticStrength", vr->m_HapticStrength);
+        f("HeldObjectGap", vr->m_HeldObjectGap);
+        b("PhysicalCrouch", vr->m_PhysicalCrouch);
+        b("FastSubmit", vr->m_FastSubmit);
         b("ApplyPitchAndRollPortalRotationOffset", vr->m_ApplyPitchAndRollPortalRotationOffset);
         f("VignetteWalking", vr->m_VignetteWalking);
         f("VignetteAfterPortal", vr->m_VignetteAfterPortal);
@@ -160,12 +163,18 @@ public:
     {
         auto pending = m_Shown.find(key);
         if (pending != m_Shown.end()) return pending->second;
+        if (isGameSetting(key)) return gameValue(key);
         auto it = m_Bindings.find(key);
         return it == m_Bindings.end() ? 0.0 : it->second.get();
     }
 
     void set(const std::string &key, double value) override
     {
+        if (isGameSetting(key))
+        {
+            if (std::fabs(gameValue(key) - value) >= 0.5) setGameValue(key, (int)std::llround(value));
+            return;
+        }
         auto it = m_Bindings.find(key);
         if (it == m_Bindings.end()) return;
         const Binding &bd = it->second;
@@ -262,7 +271,42 @@ public:
     }
 
 private:
+    // The GAME page holds nothing of its own: it shows Portal 2's settings as they are and changes them in the game,
+    // which saves them itself.
+    static bool isGameSetting(const std::string &key)
+    {
+        return key == "Captions" || key == "GameFunneling" || key == "GameHints" || key == "GameVolume" || key == "GameMusic";
+    }
+
+    double gameValue(const std::string &key)
+    {
+        // a command takes a frame to run: until then, show what was asked for
+        const auto asked = m_Asked.find(key);
+        if (asked != m_Asked.end() && nowSeconds() - asked->second.second < 0.5) return asked->second.first;
+
+        Game *game = m_VR->m_Game;
+        if (key == "Captions")
+            return game->ConVarValue("closecaption", 0) == 0 ? 0 : game->ConVarValue("cc_subtitles", 0) != 0 ? 1 : 2;
+        if (key == "GameFunneling") return game->ConVarValue("sv_player_funnel_into_portals", 1) != 0 ? 1 : 0;
+        if (key == "GameHints") return game->ConVarValue("gameinstructor_enable", 1) != 0 ? 1 : 0;
+        const float volume = game->ConVarValue(key == "GameVolume" ? "volume" : "snd_musicvolume", 1);
+        return std::round(volume * 100.f);
+    }
+
+    void setGameValue(const std::string &key, int value)
+    {
+        std::string command;
+        if (key == "Captions")
+            command = value == 0 ? "closecaption 0" : std::string("closecaption 1; cc_subtitles ") + (value == 1 ? "1" : "0");
+        else if (key == "GameFunneling") command = "sv_player_funnel_into_portals " + std::to_string(value);
+        else if (key == "GameHints") command = "gameinstructor_enable " + std::to_string(value);
+        else command = std::string(key == "GameVolume" ? "volume " : "snd_musicvolume ") + std::to_string(value / 100.f);
+        m_VR->m_Game->ClientCmd_Unrestricted(command.c_str());
+        m_Asked[key] = { (double)value, nowSeconds() };
+    }
+
     VR *m_VR;
+    std::unordered_map<std::string, std::pair<double, double>> m_Asked;     // value, when
     std::unordered_map<std::string, Binding> m_Bindings;
     std::unordered_map<std::string, double> m_Shown;
     std::vector<std::pair<std::string, std::string>> m_Pending;
@@ -1105,13 +1149,14 @@ GameMenu VR::MenuWanted() const
 void VR::PlayMenuCue()
 {
     using Cue = menu::SettingsPanel::Cue;
-    // Portal 2's own menu sounds
+    // Portal 2's own menu sounds, each with a tap in the hand that is pointing: light when moving onto
+    // something, firmer when choosing it.
     switch (m_SettingsPanel->takeCue())
     {
-    case Cue::Focus: m_Vgui.PlayUiSound("UI/menu_focus.wav"); break;
-    case Cue::Accept: m_Vgui.PlayUiSound("UI/menu_accept.wav"); break;
-    case Cue::Back: m_Vgui.PlayUiSound("UI/menu_back.wav"); break;
-    case Cue::Invalid: m_Vgui.PlayUiSound("UI/menu_invalid.wav"); break;
+    case Cue::Focus: m_Vgui.PlayUiSound("UI/menu_focus.wav"); MenuPulse(m_MenuHand, 0.01f, 0.16f); break;
+    case Cue::Accept: m_Vgui.PlayUiSound("UI/menu_accept.wav"); MenuPulse(m_MenuHand, 0.07f, 0.9f); break;
+    case Cue::Back: m_Vgui.PlayUiSound("UI/menu_back.wav"); MenuPulse(m_MenuHand, 0.05f, 0.65f); break;
+    case Cue::Invalid: m_Vgui.PlayUiSound("UI/menu_invalid.wav"); MenuPulse(m_MenuHand, 0.055f, 0.28f); break;
     case Cue::None: break;
     }
 }
@@ -1364,13 +1409,13 @@ bool VR::ProcessSettingsInput()
             }
             return a;
         };
-        // the hand that clicked last points; the other one takes over when that one points elsewhere
-        Aim aim = aimOf(m_MenuHand);
-        if (!aim.middle && !aim.left && !held[m_MenuHand])
-        {
-            const Aim other = aimOf(1 - m_MenuHand);
-            if (other.middle || other.left) { aim = other; m_MenuHand = 1 - m_MenuHand; }
-        }
+        // The pointer stays with the hand that clicked last, also while it points past the menu; the other hand
+        // takes over by pulling its trigger. Only a controller that is off or lost hands it over by itself.
+        float origin[3], direction[3];
+        if (!ControllerRay(m_MenuHand ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand, origin, direction)
+            && ControllerRay(m_MenuHand ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand, origin, direction))
+            m_MenuHand = 1 - m_MenuHand;
+        const Aim aim = aimOf(m_MenuHand);
 
         const bool sliding = m_NavWaiting != 0 || m_NavStart != 0;
         m_SettingsHovered = aim.middle || aim.left;
@@ -1404,7 +1449,12 @@ bool VR::ProcessSettingsInput()
     if (hot != m_TabHot)
     {
         // show the other picture first, then hide this one: no flicker
-        if (hot) m_Vgui.PlayUiSound("UI/menu_focus.wav");
+        if (hot)
+        {
+            m_Vgui.PlayUiSound("UI/menu_focus.wav");
+            m_MenuHand = CheckOverlayIntersectionForController(m_TabHandles[0], vr::TrackedControllerRole_RightHand) ? 1 : 0;
+            MenuPulse(m_MenuHand, 0.01f, 0.16f);
+        }
         m_Overlay->ShowOverlay(m_TabHandles[hot ? 1 : 0]);
         m_Overlay->HideOverlay(m_TabHandles[hot ? 0 : 1]);
         m_TabHot = hot;
@@ -1426,6 +1476,7 @@ bool VR::ProcessSettingsInput()
                 else
                     m_SettingsOpen = true;
                 m_Vgui.PlayUiSound("UI/menu_accept.wav");
+                MenuPulse(m_MenuHand, 0.07f, 0.9f);
             }
         }
     }

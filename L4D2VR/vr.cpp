@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <d3d9_vr.h>
 #include "menu/settings_panel.h"
+#include "mod_log.h"
 
 VR::VR(Game *game) 
 {
@@ -144,9 +145,15 @@ int VR::SetActionManifest(const char *fileName)
     m_Input->GetActionHandle("/actions/main/in/Pause", &m_Pause);
     m_Input->GetActionHandle("/actions/main/in/MenuClick", &m_MenuClick);
 
+    m_Input->GetActionHandle("/actions/base/out/vibration_left", &m_HapticLeft);
+    m_Input->GetActionHandle("/actions/base/out/vibration_right", &m_HapticRight);
+
     m_Input->GetActionSetHandle("/actions/main", &m_ActionSet);
-    m_ActiveActionSet = {};
-    m_ActiveActionSet.ulActionSet = m_ActionSet;
+    m_Input->GetActionSetHandle("/actions/base", &m_BaseActionSet);
+    m_ActiveActionSets[0] = {};
+    m_ActiveActionSets[0].ulActionSet = m_ActionSet;
+    m_ActiveActionSets[1] = {};
+    m_ActiveActionSets[1].ulActionSet = m_BaseActionSet;    // the vibration outputs live here
 
     return 0;
 }
@@ -212,6 +219,11 @@ void VR::Update()
     UpdatePosesAndActions();
     UpdateTracking();
 
+    // A held object is normally drawn as a copy fixed to your view, so it turned with your head. The real one is
+    // carried by your hand.
+    if (m_IsVREnabled && m_Game->m_EngineClient->IsInGame())
+        m_Game->SetConVar("player_held_object_use_view_model", 0);
+
     const bool menuOpen = m_Game->m_VguiSurface->IsCursorVisible();
     ObserveMenus();
     if (menuOpen) {
@@ -219,11 +231,18 @@ void VR::Update()
         HideAimDot();
         HideWallFade();
         m_RoomScaleHasReference = false;
+        ReleaseHeldCommands();      // input stops here, so nothing may stay pressed
+        StopGameRumble();
         // the settings panel sits in front of the menu, so a controller pointing at it wins
         if (!ProcessSettingsInput())
             ProcessMenuInput();
     } else {
         ProcessInput();
+        // A looping effect must not outlive its level.
+        if (m_Game->m_EngineClient->IsInGame())
+            PlayGameRumble();
+        else
+            StopGameRumble();
     }
     UpdateSettingsPanel(menuOpen);
 }
@@ -260,6 +279,54 @@ void VR::CreateVRTextures()
     m_CreatedVRTextures = true;
 }
 
+namespace
+{
+    // SteamVR draws on the same Vulkan queue as DXVK. Without the full GPU wait, DXVK's submission thread has to
+    // be held off while SteamVR uses it.
+    struct QueueGuard
+    {
+        const bool locked;
+        explicit QueueGuard(bool lock) : locked(lock) { if (locked) g_D3DVR9->LockSubmissionQueue(); }
+        ~QueueGuard() { if (locked) g_D3DVR9->UnlockSubmissionQueue(); }
+    };
+}
+
+void VR::HideHudPanel()
+{
+    if (m_HudOverlay != vr::k_ulOverlayHandleInvalid)
+        m_Overlay->HideOverlay(m_HudOverlay);
+}
+
+void VR::ShowHudPanel()
+{
+    if (!m_HudCaptured || m_VrMenu != GameMenu::None || m_Game->m_VguiSurface->IsCursorVisible())
+        return HideHudPanel();
+
+    if (m_HudOverlay == vr::k_ulOverlayHandleInvalid)
+    {
+        if (m_Overlay->CreateOverlay("HudPanelOverlayKey", "HudPanelOverlay", &m_HudOverlay) != vr::VROverlayError_None)
+        {
+            m_HudOverlay = vr::k_ulOverlayHandleInvalid;
+            return;
+        }
+        // Fixed to the head, a little below where you look.
+        const vr::HmdMatrix34_t inFront = { 1, 0, 0, 0,   0, 1, 0, -0.12f,   0, 0, 1, -1.5f };
+        m_Overlay->SetOverlayTransformTrackedDeviceRelative(m_HudOverlay, vr::k_unTrackedDeviceIndex_Hmd, &inFront);
+        m_Overlay->SetOverlayWidthInMeters(m_HudOverlay, 1.6f);
+    }
+
+    // The HUD is laid out for the game window, so only that corner of the texture is used.
+    int windowWidth, windowHeight;
+    IMatRenderContext *context = m_Game->m_MaterialSystem->GetRenderContext();
+    context->GetWindowSize(windowWidth, windowHeight);
+    context->Release();
+    const vr::VRTextureBounds_t bounds{ 0, 0, (float)windowWidth / m_RenderWidth, (float)windowHeight / m_RenderHeight };
+    m_Overlay->SetOverlayTexelAspect(m_HudOverlay, 1.0f);
+    m_Overlay->SetOverlayTextureBounds(m_HudOverlay, &bounds);
+    m_Overlay->SetOverlayTexture(m_HudOverlay, &m_VKHUD.m_VRTexture);
+    m_Overlay->ShowOverlay(m_HudOverlay);
+}
+
 void VR::SubmitVRTextures()
 {
     if (!m_RenderedNewFrame)
@@ -267,6 +334,8 @@ void VR::SubmitVRTextures()
         if (!m_BlankTexture)
             CreateVRTextures();
 
+        const QueueGuard queue(m_FastSubmit);
+        HideHudPanel();
         if (m_VrMenu != GameMenu::Main && !vr::VROverlay()->IsOverlayVisible(m_MainMenuHandle))
             RepositionOverlays();
 
@@ -309,6 +378,7 @@ void VR::SubmitVRTextures()
 
         return;
     }
+    const QueueGuard queue(m_FastSubmit);
     vr::VROverlay()->HideOverlay(m_MainMenuHandle);
 
     //vr::VROverlay()->SetOverlayTexture(m_HUDHandle, &m_VKHUD.m_VRTexture);
@@ -321,6 +391,8 @@ void VR::SubmitVRTextures()
 
     vr::VRCompositor()->Submit(vr::Eye_Left, &m_VKLeftEye.m_VRTexture, &(m_TextureBounds)[0], vr::Submit_Default);
     vr::VRCompositor()->Submit(vr::Eye_Right, &m_VKRightEye.m_VRTexture, &(m_TextureBounds)[1], vr::Submit_Default);
+    ShowHudPanel();
+    m_HudCaptured = false;
 
     m_RenderedNewFrame = false;
 }
@@ -437,18 +509,19 @@ void VR::GetPoses()
     if (m_LeftHanded)
         std::swap(leftControllerIndex, rightControllerIndex);
 
-    vr::TrackedDevicePose_t leftControllerPose = m_Poses[leftControllerIndex];
-    vr::TrackedDevicePose_t rightControllerPose = m_Poses[rightControllerIndex];
-
     GetPoseData(hmdPose, m_HmdPose);
-    GetPoseData(leftControllerPose, m_LeftControllerPose);
-    GetPoseData(rightControllerPose, m_RightControllerPose);
+
+    // A controller that is off or asleep has no index: keep its last pose instead of reading past the array.
+    if (leftControllerIndex < vr::k_unMaxTrackedDeviceCount)
+        GetPoseData(m_Poses[leftControllerIndex], m_LeftControllerPose);
+    if (rightControllerIndex < vr::k_unMaxTrackedDeviceCount)
+        GetPoseData(m_Poses[rightControllerIndex], m_RightControllerPose);
 }
 
 void VR::UpdatePosesAndActions() 
 {
     vr::VRCompositor()->WaitGetPoses(m_Poses, vr::k_unMaxTrackedDeviceCount, NULL, 0);
-    m_Input->UpdateActionState(&m_ActiveActionSet, sizeof(vr::VRActiveActionSet_t), 1);
+    m_Input->UpdateActionState(m_ActiveActionSets, sizeof(vr::VRActiveActionSet_t), 2);
 }
 
 void VR::GetViewParameters() 
@@ -624,6 +697,238 @@ void VR::ProcessMenuInput()
     }
 }
 
+// A held button as a console command: sent once when it goes down and once when it comes up, so the keyboard
+// and mouse are not overruled every frame.
+void VR::HoldCommand(HeldButton button, bool down)
+{
+    static const char *const kNames[Held_Count] = { "attack", "attack2", "jump", "duck", "use", "reload" };
+    const unsigned int bit = 1u << button;
+    if (down == ((m_HeldCommands & bit) != 0))
+        return;
+    m_HeldCommands ^= bit;
+    m_Game->ClientCmd_Unrestricted((std::string(down ? "+" : "-") + kNames[button]).c_str());
+}
+
+void VR::ReleaseHeldCommands()
+{
+    for (int i = 0; i < Held_Count; ++i)
+        HoldCommand(static_cast<HeldButton>(i), false);
+}
+
+// The controller button bound to a game command, named as SteamVR names it ("A", "Right Trigger"). Null if none.
+const char *VR::HintButton(const std::string &command)
+{
+    std::string name = command.substr(command.find_first_not_of("+-") == std::string::npos ? 0 : command.find_first_not_of("+-"));
+    for (char &c : name)                    // hints write both "+use" and "Use"
+        c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    vr::VRActionHandle_t action = vr::k_ulInvalidActionHandle;
+    if (name == "attack") action = m_LeftHanded ? m_ActionReload : m_ActionPrimaryAttack;
+    else if (name == "attack2") action = m_LeftHanded ? m_ActionCrouch : m_ActionSecondaryAttack;
+    else if (name == "reload") action = m_LeftHanded ? m_ActionPrimaryAttack : m_ActionReload;
+    else if (name == "duck") action = m_LeftHanded ? m_ActionSecondaryAttack : m_ActionCrouch;
+    else if (name == "use") action = m_ActionUse;
+    else if (name == "jump") action = m_ActionJump;
+    else if (name == "forward" || name == "back" || name == "moveleft" || name == "moveright") action = m_ActionWalk;
+
+    vr::VRInputValueHandle_t origins[vr::k_unMaxActionOriginCount] = {};
+    if (!m_Input || action == vr::k_ulInvalidActionHandle
+        || m_Input->GetActionOrigins(m_ActionSet, action, origins, vr::k_unMaxActionOriginCount) != vr::VRInputError_None
+        || origins[0] == vr::k_ulInvalidInputValueHandle)
+    {
+        if (!name.empty() && m_HintButtons.emplace(name, "").second)      // say so once
+            modLog("mod", "Hint for '" + command + "': no controller button, keeping the key");
+        return nullptr;
+    }
+
+    char part[128] = {}, hand[128] = {};
+    m_Input->GetOriginLocalizedName(origins[0], part, sizeof(part), vr::VRInputString_InputSource);
+    m_Input->GetOriginLocalizedName(origins[0], hand, sizeof(hand), vr::VRInputString_Hand);
+    std::string label = part;
+    const size_t suffix = label.rfind(" Button");
+    if (suffix != std::string::npos)
+        label.erase(suffix);
+    if (label.empty())
+        return nullptr;
+    // "A" says enough; a trigger or grip needs to say which.
+    if (label.size() > 2 && std::strstr(hand, "Left"))
+        label = "Left " + label;
+    else if (label.size() > 2 && std::strstr(hand, "Right"))
+        label = "Right " + label;
+
+    std::string &kept = m_HintButtons[name];       // the game holds on to the pointer
+    if (kept != label)
+        kept = label;
+    return kept.c_str();
+}
+
+void VR::Pulse(bool gunHandOnly, float seconds, float strength)
+{
+    const float amplitude = std::clamp(strength * m_HapticStrength, 0.0f, 1.0f);
+    static float logged = -1.0f;
+    if (logged != m_HapticStrength)
+        modLog("mod", "Vibration setting: " + std::to_string(logged = m_HapticStrength));
+    if (!m_Input || m_HapticStrength < 0.01f || amplitude <= 0.0f)
+        return;
+    // Longer than the game's rumble steps: one of the mod's own kicks, which those steps must not cut off.
+    if (seconds > 0.02f)
+        m_EventPulseEnd = std::chrono::steady_clock::now()
+            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float>(seconds));
+    const auto send = [&](vr::VRActionHandle_t action) {
+        m_Input->TriggerHapticVibrationAction(action, 0.0f, seconds, 120.0f, amplitude, vr::k_ulInvalidInputValueHandle);
+    };
+    if (!gunHandOnly || m_LeftHanded)
+        send(m_HapticLeft);
+    if (!gunHandOnly || !m_LeftHanded)
+        send(m_HapticRight);
+}
+
+// Feedback for the mod's own menus, in the hand that is using them. Follows the vibration setting.
+void VR::MenuPulse(int hand, float seconds, float strength)
+{
+    const float amplitude = std::clamp(strength * m_HapticStrength, 0.0f, 1.0f);
+    if (!m_Input || m_HapticStrength < 0.01f || amplitude <= 0.0f)
+        return;
+    // A new vibration replaces the one playing. Choosing something often puts a new item under the pointer on the
+    // very next frame, whose light tap then cut the firm one short.
+    const int side = hand ? 1 : 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_MenuPulseEnd[side] && amplitude < m_MenuPulseStrength[side])
+        return;
+    m_MenuPulseStrength[side] = amplitude;
+    m_MenuPulseEnd[side] = now
+        + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float>(seconds));
+    m_Input->TriggerHapticVibrationAction(hand ? m_HapticRight : m_HapticLeft, 0.0f, seconds, 120.0f, amplitude,
+        vr::k_ulInvalidInputValueHandle);
+}
+
+namespace
+{
+    // How the game stores its patterns (CRumbleEffects in client.dll): per effect the strength of both gamepad
+    // motors, ten samples a second.
+    constexpr int kRumbleEffects = 28, kRumbleSamples = 30;
+    constexpr int kPatternStride = 0xF4, kLeftMotor = 0x78, kRightMotor = 0xF0, kSampleCount = 0x168;
+}
+
+// The game asked for a vibration. Keeps track of it the way the game would for a gamepad.
+void VR::OnGameRumble(const void *table, int effect, int data, int flags)
+{
+    constexpr int kStop = 0x1, kLoop = 0x2, kRestart = 0x4, kUpdateScale = 0x8, kOnlyOne = 0x10,
+        kRandomScale = 0x20, kInitialScale = 0x40;
+    if (effect < 0 || effect >= kRumbleEffects)
+        return;
+    if (effect == 0)                    // stop everything
+        return StopGameRumble();
+
+    const std::lock_guard<std::mutex> lock(m_RumbleLock);
+    m_RumbleTable = static_cast<const uint8_t *>(table);
+
+    static bool logged[kRumbleEffects] = {};
+    if (!logged[effect])
+    {
+        logged[effect] = true;
+        modLog("mod", "Game rumble: effect " + std::to_string(effect) + ", flags " + std::to_string(flags));
+    }
+
+    RumbleChannel *same = nullptr, *target = &m_Rumble[0];
+    for (RumbleChannel &channel : m_Rumble)
+    {
+        if (channel.effect == effect)
+            same = &channel;
+        // a free channel, or else the one that has been playing longest
+        if (target->effect && (!channel.effect || channel.start < target->start))
+            target = &channel;
+    }
+
+    if (flags & kStop)
+    {
+        if (same)
+            same->effect = 0;
+        return;
+    }
+    if (flags & kUpdateScale)
+    {
+        if (same)
+            same->scale = data * 0.01f;
+        return;
+    }
+    if (same && (flags & kOnlyOne))
+        return;
+    if (same && (flags & kRestart))
+        target = same;
+
+    target->effect = effect;
+    target->loop = (flags & kLoop) != 0;
+    target->scale = (flags & kInitialScale) ? data * 0.01f
+        : (flags & kRandomScale) ? 0.1f + 0.9f * (rand() / static_cast<float>(RAND_MAX)) : 1.0f;
+    target->start = std::chrono::steady_clock::now();
+}
+
+void VR::StopGameRumble()
+{
+    const std::lock_guard<std::mutex> lock(m_RumbleLock);
+    for (RumbleChannel &channel : m_Rumble)
+        channel.effect = 0;
+}
+
+void VR::PlayGameRumble()
+{
+    float strength = 0.0f;
+    {
+        const std::lock_guard<std::mutex> lock(m_RumbleLock);
+        const auto now = std::chrono::steady_clock::now();
+        for (RumbleChannel &channel : m_Rumble)
+        {
+            if (!channel.effect || !m_RumbleTable)
+                continue;
+            const int pattern = channel.effect * kPatternStride;
+            const int count = *reinterpret_cast<const int *>(m_RumbleTable + pattern + kSampleCount);
+            int sample = static_cast<int>(std::chrono::duration<float>(now - channel.start).count() * 10.0f);
+            if (count <= 0 || count > kRumbleSamples)
+            {
+                channel.effect = 0;
+                continue;
+            }
+            if (sample >= count)
+            {
+                if (!channel.loop)
+                {
+                    channel.effect = 0;
+                    continue;
+                }
+                channel.start = now;
+                sample = 0;
+            }
+            const float left = reinterpret_cast<const float *>(m_RumbleTable + pattern + kLeftMotor)[sample];
+            const float right = reinterpret_cast<const float *>(m_RumbleTable + pattern + kRightMotor)[sample];
+            const float motors = (std::max)(left, right) * channel.scale;
+            if (std::isfinite(motors))
+                strength = (std::max)(strength, motors);
+        }
+    }
+    // Soft effects stay in the hand with the gun, heavy ones are felt in both. The faintest tails of a pattern are
+    // left out: on VR controllers they are a constant tickle.
+    if (strength >= 0.05f && std::chrono::steady_clock::now() >= m_EventPulseEnd)
+        Pulse(strength < 0.6f, 0.02f, strength);
+}
+
+// Ducking in real life ducks in the game. Your standing height is the highest the headset has been since the
+// last recentre.
+bool VR::UpdatePhysicalCrouch()
+{
+    if (!m_PhysicalCrouch || !m_6DOF || !m_Poses[vr::k_unTrackedDeviceIndex_Hmd].bPoseIsValid)
+        return m_PhysicallyCrouched = false;
+
+    const float height = m_HmdPose.TrackedDevicePos.z;
+    m_StandingHeight = (std::max)(m_StandingHeight, height);
+    const float drop = m_StandingHeight - height;
+    // Two thresholds, so hovering at the edge doesn't flicker.
+    if (drop > m_CrouchDepth)
+        m_PhysicallyCrouched = m_CrouchCompensating = true;
+    else if (drop < m_CrouchDepth - 0.1f)
+        m_PhysicallyCrouched = false;
+    return m_PhysicallyCrouched;
+}
+
 void VR::ProcessInput()
 {
     if (!m_IsVREnabled)
@@ -695,59 +1000,25 @@ void VR::ProcessInput()
     m_WalkStickActive = walkAmount >= 0.15f;
     UpdateWallFade();
 
-    if (PressedDigitalAction(m_ActionPrimaryAttack))
-    {
-        m_Game->ClientCmd_Unrestricted("+attack");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-attack");
-    }
+    // Left-handed: the gun's trigger and grip move to the left hand, reload and crouch take their places.
+    // Read through the actions already bound there, so custom bindings keep working.
+    vr::VRActionHandle_t &fireBlue = m_LeftHanded ? m_ActionReload : m_ActionPrimaryAttack;
+    vr::VRActionHandle_t &fireOrange = m_LeftHanded ? m_ActionCrouch : m_ActionSecondaryAttack;
+    vr::VRActionHandle_t &reload = m_LeftHanded ? m_ActionPrimaryAttack : m_ActionReload;
+    vr::VRActionHandle_t &crouch = m_LeftHanded ? m_ActionSecondaryAttack : m_ActionCrouch;
 
-    if (PressedDigitalAction(m_ActionSecondaryAttack))
-    {
-        m_Game->ClientCmd_Unrestricted("+attack2");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-attack2");
-    }
+    HoldCommand(Held_Attack, PressedDigitalAction(fireBlue));
+    HoldCommand(Held_Attack2, PressedDigitalAction(fireOrange));
+    HoldCommand(Held_Jump, PressedDigitalAction(m_ActionJump));
+    const bool duckedForReal = UpdatePhysicalCrouch();      // every frame, also while the button is held
+    HoldCommand(Held_Duck, PressedDigitalAction(crouch) || duckedForReal);
+    HoldCommand(Held_Use, PressedDigitalAction(m_ActionUse));
+    HoldCommand(Held_Reload, PressedDigitalAction(reload));
 
-    if (PressedDigitalAction(m_ActionJump))
-    {
-        m_Game->ClientCmd_Unrestricted("+jump");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-jump");
-    }
-
-    if (PressedDigitalAction(m_ActionCrouch))
-    {
-        m_Game->ClientCmd_Unrestricted("+duck");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-duck");
-    }
-
-    if (PressedDigitalAction(m_ActionUse))
-    {
-        m_Game->ClientCmd_Unrestricted("+use");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-use");
-    }
-
-    if (PressedDigitalAction(m_ActionReload))
-    {
-        m_Game->ClientCmd_Unrestricted("+reload");
-    }
-    else
-    {
-        m_Game->ClientCmd_Unrestricted("-reload");
-    }
+    // Co-op gesture: a wave straight away. The gesture wheel would be drawn on the HUD, which the headset
+    // doesn't show.
+    if (PressedDigitalAction(m_Scoreboard, true))
+        m_Game->ClientCmd_Unrestricted("taunt smallWave");
 
     if (PressedDigitalAction(m_ActionPrevItem, true))
     {
@@ -959,7 +1230,7 @@ Vector VR::GetRightControllerAbsPos(Vector eyePosition)
         offset = m_SetupOrigin;
     }
 
-    Vector position = offset + m_RightControllerPosRel + GetHeadOffset() + m_GunPush;
+    Vector position = offset + m_RightControllerPosRel + GetHeadOffset() + Vector(0, 0, m_CrouchLift) + m_GunPush;
 
     return position;
 }
@@ -1005,6 +1276,7 @@ void VR::ResetPosition()
 {
     m_RoomScaleLeftover = Vector(0, 0, 0);
     m_Center = m_HmdPose.TrackedDevicePos;
+    m_StandingHeight = m_Center.z;
 }
 
 void VR::UpdateTracking()
@@ -1152,7 +1424,11 @@ void VR::UpdateTracking()
     m_ViewmodelRight = VectorRotate(m_ViewmodelRight, m_ViewmodelForward, m_ViewmodelAngOffset.z);
     m_ViewmodelUp = VectorRotate(m_ViewmodelUp, m_ViewmodelForward, m_ViewmodelAngOffset.z);
 
+    UpdateCrouchCompensation(localPlayer);
+    if (m_VrMenu == GameMenu::None)
+        UpdateEventHaptics(localPlayer);
     UpdateGunCollision(localPlayer);
+    UpdateHeldObject(localPlayer);
     UpdateAim(localPlayer);
 }
 
@@ -1257,6 +1533,48 @@ void VR::TraceGun(const Ray_t &ray, void *localPlayer, void *held, CGameTrace &t
     trace = server;
 }
 
+void VR::UpdateHeldObject(void *localPlayer)
+{
+    void *held = Hooks::GetHeldObject ? Hooks::GetHeldObject(localPlayer) : nullptr;
+
+    // The game's faster way of drawing models skips the hook that moves it, so leave that off while carrying.
+    static bool fastPathOff = false;
+    if ((held != nullptr) != fastPathOff)
+    {
+        fastPathOff = held != nullptr;
+        m_Game->SetConVar("cl_modelfastpath", fastPathOff ? 0 : 1);
+    }
+
+    m_HeldRenderable = nullptr;
+    // Only while the server's carry code (yours: single player or hosting) is holding it out in front of the hand.
+    if (!held || GetTickCount() - Hooks::m_CarryTick > 200)
+        return;
+
+    const Vector hand = GetRightControllerAbsPos();
+    const QAngle pointing = GetRightControllerAbsAngle();
+    Vector forward, right, up;
+    QAngle::AngleVectors(pointing, &forward, &right, &up);
+    Vector at = hand + forward * Hooks::m_CarryDistance.load();
+
+    VMatrix unused;
+    if (PortalBetween(hand, unused) || PortalBetween(at, unused))
+        return;
+
+    // Not into walls.
+    const float half = std::clamp(Hooks::m_CarryRadius * 0.5f, 6.0f, 18.0f);
+    Ray_t ray;
+    ray.Init(hand, at, Vector(-half, -half, -half), Vector(half, half, half));
+    CGameTrace trace;
+    TraceGun(ray, localPlayer, held, trace);
+    if (!trace.startsolid && trace.fraction < 1.0f)
+        at = trace.endpos;
+
+    m_HeldDrawAt = at;
+    m_HeldDrawTurned = Hooks::m_CarryAimed;
+    m_HeldDrawAngles = QAngle(pointing.x, pointing.y, 0.0f);
+    m_HeldRenderable = static_cast<uint8_t *>(held) + 4;    // C_BaseEntity's IClientRenderable
+}
+
 void VR::UpdateGunCollision(void *localPlayer)
 {
     m_GunPush = Vector(0, 0, 0);    // so the positions below are the controller's own
@@ -1341,9 +1659,25 @@ Vector VR::GetViewAngle()
     return Vector( m_HmdAngAbs.x, m_HmdAngAbs.y, m_HmdAngAbs.z );
 }
 
+// While you duck for real the game lowers its eyes as well. Give that drop back, or the view goes down twice.
+void VR::UpdateCrouchCompensation(const void *localPlayer)
+{
+    constexpr float kStandingEyes = 64.0f, kDuckDrop = 36.0f;
+    m_CrouchLift = 0.0f;
+    if (!m_CrouchCompensating || !localPlayer)
+        return;
+    const Vector &feet = *reinterpret_cast<const Vector *>(static_cast<const uint8_t *>(localPlayer) + 0x12C);
+    const float eyes = m_SetupOrigin.z - feet.z;
+    if (eyes < 0.0f || eyes > 100.0f)       // not a sensible reading: leave the view alone
+        return;
+    m_CrouchLift = std::clamp(kStandingEyes - eyes, 0.0f, kDuckDrop);
+    if (!m_PhysicallyCrouched && m_CrouchLift < 1.0f)
+        m_CrouchCompensating = false;
+}
+
 Vector VR::GetViewOrigin(Vector setupOrigin)
 {
-    Vector center = setupOrigin + GetHeadOffset();
+    Vector center = setupOrigin + GetHeadOffset() + Vector(0, 0, m_CrouchLift);
 
     return center + (m_HmdForward * -(m_EyeZ * m_VRScale));
 }
@@ -1416,7 +1750,7 @@ void VR::ShotThroughPortal(Vector &start, Vector &direction)
     start = moved;
 }
 
-Vector VR::Trace(uint32_t* localPlayer) {
+Vector VR::Trace(uint32_t* localPlayer, bool hitCreatures) {
     Vector vecStart = GetRightControllerAbsPos();
     Vector direction = m_RightControllerForward;
     ShotThroughPortal(vecStart, direction);
@@ -1424,11 +1758,14 @@ Vector VR::Trace(uint32_t* localPlayer) {
 
     CGameTrace trace;
     Ray_t ray;
-    CTraceFilterSkipNPCsAndPlayers tracefilter((IHandleEntity*)localPlayer, 0);
+    CTraceFilterSkipNPCsAndPlayers skipCreatures((IHandleEntity*)localPlayer, 0);
+    CTraceFilterSkipSelf skipSelf((IHandleEntity*)localPlayer);
+    CTraceFilter *tracefilter = hitCreatures ? static_cast<CTraceFilter *>(&skipSelf) : &skipCreatures;
 
     ray.Init(vecStart, vecEnd);
 
-    m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT | MASK_SHOT_HULL, &tracefilter, &trace);
+    // Not MASK_SHOT_HULL: that includes grates, which portal shots pass through.
+    m_Game->m_EngineTrace->TraceRay(ray, MASK_SHOT, tracefilter, &trace);
 
     return trace.endpos;
 }
@@ -1767,14 +2104,16 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
         static float lastZ = 0.0f;
         const float z = reinterpret_cast<Vector *>(serverPlayer + kServerAbsOrigin)->z;
         const float change = fabsf(z - lastZ);
-        if (change > 0.25f && change < 100.0f)
+        if (change > 0.1f && change < 100.0f)
             m_VerticalMoveTick = m_ServerPlayerTick;
+
         lastZ = z;
     }
 
     if (!m_IsVREnabled || !m_RoomScale || !m_6DOF || !serverPlayer || !clientPlayer)
     {
         m_RoomScaleDriving = false;
+        m_RoomScaleSuspended = false;
         m_RoomScaleHasReference = false;
         m_RoomScalePushing = false;
         m_RoomScaleLeftover = Vector(0, 0, 0);
@@ -1791,14 +2130,40 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
         && SquaredDistance(serverOrigin, absOrigin) < 8.0f * 8.0f
         && SquaredDistance(clientOrigin, absOrigin) < 64.0f * 64.0f;
 
-    m_RoomScaleDriving = fieldsMatch;
-    m_RoomScaleServerPlayer = fieldsMatch ? serverPlayer : nullptr;
-    if (!fieldsMatch)
+    // In an elevator the game carries you, and positions written here are lost or lag behind: your head movement
+    // disappeared and you sank into the floor. Until the ride is over, only the camera follows your head.
+    const bool riding = GetTickCount() - m_VerticalMoveTick < 300;
+    if (!fieldsMatch || riding)
     {
+        if (m_RoomScaleDriving)
+        {
+            // Hand the head's offset over to the camera, so the view does not jump.
+            Vector inTracking = m_RoomScaleLeftover * (1.0f / m_VRScale);
+            VectorPivotXY(inTracking, { 0, 0, 0 }, -m_RotationOffset.y);
+            m_Center.x = m_HmdPose.TrackedDevicePos.x - inTracking.x;
+            m_Center.y = m_HmdPose.TrackedDevicePos.y - inTracking.y;
+            m_HmdPosRelative.x = m_RoomScaleLeftover.x;
+            m_HmdPosRelative.y = m_RoomScaleLeftover.y;
+            m_RoomScaleSuspended = true;
+        }
+        m_RoomScaleDriving = false;
+        m_RoomScaleServerPlayer = nullptr;
         m_RoomScaleHasReference = false;
         m_RoomScalePushing = false;
+        m_RoomScaleCoasting = false;
         m_RoomScaleLeftover = Vector(0, 0, 0);
+        m_RoomScaleLastBody = absOrigin;
         return;
+    }
+    m_RoomScaleDriving = true;
+    m_RoomScaleServerPlayer = serverPlayer;
+    if (m_RoomScaleSuspended)
+    {
+        // And back: what the camera was showing becomes the head's lead over the body.
+        Vector lead(m_HmdPosRelative.x, m_HmdPosRelative.y, 0);
+        const float length = sqrtf(lead.x * lead.x + lead.y * lead.y);
+        m_RoomScaleLeftover = length > 40.0f ? lead * (40.0f / length) : lead;
+        m_RoomScaleSuspended = false;
     }
 
     // Teleported (checkpoint, level change): forget the stuck part of a lean.
@@ -1851,8 +2216,10 @@ void VR::MovePlayerWithHead(uint8_t *serverPlayer, uint8_t *clientPlayer, IHandl
     if (!m_RoomScalePortals || m_WalkStickActive || behind < kPushStop)
     {
         if (m_RoomScalePushing)
+        {
             m_RoomScaleCoasting = true;
             m_RoomScaleCoastTick = GetTickCount();
+        }
         m_RoomScalePushing = false;
     }
     else if (behind > kPushStart)
@@ -1978,10 +2345,40 @@ void VR::UpdateWallFade()
     m_Overlay->ShowOverlay(m_WallFadeHandle);
 }
 
+// ---------------------------------------------------------------- Vibration from what happens to you
+void VR::UpdateEventHaptics(const void *localPlayer)
+{
+    // Picking something up, and letting it go.
+    if (Hooks::GetHeldObject)
+    {
+        const bool holding = Hooks::GetHeldObject(const_cast<void *>(localPlayer)) != nullptr;
+        if (holding != m_WasHolding)
+            Pulse(true, holding ? 0.04f : 0.025f, holding ? 0.5f : 0.3f);
+        m_WasHolding = holding;
+    }
+
+    // Landing: falling fast, then suddenly not. Harder landings buzz harder.
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - m_FallSampleTime).count();
+    if (seconds < 1.0f / 30.0f)     // longer than a server tick, or the speed reads as zero between ticks
+        return;
+    const float z = reinterpret_cast<const Vector *>(static_cast<const uint8_t *>(localPlayer) + 0x12C)->z;
+    const float change = z - m_FallSampleZ;
+    // A jump this big is a portal or a level load, not movement.
+    const bool moved = seconds < 0.25f && std::fabs(change) < 300.0f;
+    const float speed = moved ? change / seconds : 0.0f;
+    if (moved && m_FallSpeed < -300.0f && speed > -50.0f && speed < 100.0f)     // flung upward isn't a landing
+        Pulse(false, 0.08f, std::clamp(-m_FallSpeed / 900.0f, 0.3f, 1.0f));
+    m_FallSpeed = speed;
+    m_FallSampleZ = z;
+    m_FallSampleTime = now;
+}
+
 // ---------------------------------------------------------------- Aim
 void VR::UpdateAim(void *localPlayer)
 {
     m_AimPos = Trace((uint32_t*)localPlayer);
+    m_UseAimPos = Trace((uint32_t*)localPlayer, true);
 
     VMatrix head;
     m_EffectsThroughPortal = PortalBetween(GetRightControllerAbsPos(), m_EffectsPortal)
@@ -2272,7 +2669,7 @@ void VR::ParseConfigFile()
         parseOrDefault((keyPrefix + "Z").c_str(), target.z, 0.f);
     };
 
-    parseOrDefault("SnapTurning", m_SnapTurning, false);
+    parseOrDefault("SnapTurning", m_SnapTurning, true);
     parseOrDefault("SnapTurnAngle", m_SnapTurnAngle, 45.0f);
     parseOrDefault("TurnSpeed", m_TurnSpeed, 0.15f);
     parseOrDefault("LeftHanded", m_LeftHanded, false);
@@ -2303,12 +2700,16 @@ void VR::ParseConfigFile()
     parseOptional("CameraUprightRecoverySpeed", m_CameraUprightRecoverySpeed, 0.2f);
     parseOptional("VignetteWalking", m_VignetteWalking, 0.0f);
     parseOptional("VignetteAfterPortal", m_VignetteAfterPortal, 1.0f);
-    parseOptional("SteadyGun", m_SteadyGun, true);
-    parseOptional("GunEffectFix", m_GunEffectFix, true);
     parseOptional("GunCollision", m_GunCollision, true);
     parseOptional("PauseMenuVR", m_PauseMenuVR, true);
     parseOptional("MenuDistance", m_MenuDistance, 1.3f);
     parseOptional("CrosshairSize", m_CrosshairSize, 1.0f);
+    parseOptional("HapticStrength", m_HapticStrength, 1.0f);
+    parseOptional("HeldObjectGap", m_HeldObjectGap, 20.0f);
+    parseOptional("PhysicalCrouch", m_PhysicalCrouch, true);
+    parseOptional("CrouchDepth", m_CrouchDepth, 0.35f);
+    parseOptional("FastSubmit", m_FastSubmit, true);
+    modLog("mod", m_FastSubmit ? "FastSubmit on" : "FastSubmit off");
 }
 
 void VR::WaitForConfigUpdate()

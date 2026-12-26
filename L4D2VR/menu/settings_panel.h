@@ -67,7 +67,7 @@ public:
     static constexpr int kWidth = 1100;
     static constexpr int kHeight = 780;
     static constexpr int kMaxRows = 8;            // the most option rows a page may have
-    static constexpr int kMaxTabs = 4;            // the most pages
+    static constexpr int kMaxTabs = 5;            // the most pages
     static constexpr int kSideWidth = 440, kSideHeight = 360;        // the help panel on the right
     static constexpr int kPrevWidth = 550, kPrevHeight = 390;        // the screen you came from (half size)
     static constexpr int kPrevShownWidth = 660;                      // how wide it is shown, in panel pixels
@@ -136,6 +136,9 @@ public:
     void compose(Canvas& out) const;
 
     // "Collapsed" tab shown next to the game's own menu until the panel is opened (see vr_settings.cpp)
+    // The picture of a controller button for the game's hints, from SteamVR's name for it ("A", "Right Trigger")
+    static constexpr int kHintIcon = 128;
+    static void drawHintIcon(Canvas& c, const std::string& label);
     static constexpr int kTabWidth = 440;
     static constexpr int kTabHeight = 96;
     static void drawTab(Canvas& c, bool hot, const char* label = "VR SETTINGS");

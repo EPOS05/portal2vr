@@ -91,7 +91,7 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
 {
     pages_ = {
         { "COMFORT", {
-            toggle("SnapTurning", "Snap turning", "Turn in fixed steps instead of smoothly. Easier on the stomach.", false),
+            toggle("SnapTurning", "Snap turning", "Turn in fixed steps instead of smoothly. Easier on the stomach.", true),
             number("SnapTurnAngle", "Snap turn angle", "How many degrees one snap turn rotates you.", 45, 15, 90, 5, 0, "\xB0"),
             number("TurnSpeed", "Smooth turn speed", "How fast the view rotates when snap turning is off.", 0.15, 0.02, 1.0, 0.01, 2),
             toggle("6DOF", "Positional tracking", "Follow your head position, not only where you look.", true),
@@ -106,8 +106,10 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             toggle("RoomScale", "Room-scale walking", "Walking in your room moves you in the game.", true),
             toggle("RoomScalePortals", "Walk through portals", "Peek, shoot and walk through portals in your room.", true),
             number("CrosshairSize", "Aim dot size", "Size of the dot when the aim indicator is set to Dot.", 1.0, 0.1, 5.0, 0.1, 1),
+            number("HapticStrength", "Vibration", "How strongly the controllers buzz. 0 is off.", 1.0, 0, 1, 0.1, 1),
+            toggle("PhysicalCrouch", "Physical crouch", "Duck in real life to duck in the game.", true),
         } },
-        { "WEAPON", {
+        { "WEAPON", {
             number("ViewmodelPosCustomOffsetX", "Gun position X", "Nudge the portal gun in your hand.", 0, -10, 10, 0.1, 1),
             number("ViewmodelPosCustomOffsetY", "Gun position Y", "Nudge the portal gun in your hand.", 0, -10, 10, 0.1, 1),
             number("ViewmodelPosCustomOffsetZ", "Gun position Z", "Nudge the portal gun in your hand.", 0, -10, 10, 0.1, 1),
@@ -115,6 +117,7 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             number("ViewmodelAngCustomOffsetY", "Gun angle Y", "Rotate the portal gun, in degrees.", 0, -180, 180, 1, 0, "\xB0"),
             number("ViewmodelAngCustomOffsetZ", "Gun angle Z", "Rotate the portal gun, in degrees.", 0, -180, 180, 1, 0, "\xB0"),
             toggle("GunCollision", "Gun collision", "Walls stop the gun in your hand.", true),
+            number("HeldObjectGap", "Held object distance", "How far from your hand carried objects sit.", 20, -12, 40, 2, 0),
         } },
         { "VISUALS", {
             number("VRScale", "World scale", "Bigger number = you feel smaller. Default 43.2.", 43.2, 20, 80, 0.5, 1),
@@ -124,8 +127,16 @@ SettingsPanel::SettingsPanel(SettingsHost* host) : host_(host)
             toggle("RenderWindow", "Desktop mirror", "Renders the game a third time for the monitor. Costs performance.", false),
             toggle("ApplyPitchAndRollPortalRotationOffset", "Tilt through portals",
                    "The view tilts with the exit portal, then levels out. Can cause nausea.", false),
-            toggle("SteadyGun", "Steady gun", "No gun bob or trailing.", true),
+            toggle("FastSubmit", "Fast frames", "More frames per second. Turn off if the picture glitches.", true),
             toggle("PauseMenuVR", "VR menus", "Off shows Portal 2's own main and pause menus, from the next time on.", true),
+        } },
+        { "GAME", {
+            choice("Captions", "Captions", "Text for speech, or for speech and sounds.", 0,
+                   { { 0, "Off" }, { 1, "Subtitles" }, { 2, "Captions" } }),
+            choice("GameFunneling", "Portal funneling", "Helps you fall into portals.", 1, { { 0, "Off" }, { 1, "On" } }),
+            choice("GameHints", "Game hints", "The on-screen tips.", 1, { { 0, "Off" }, { 1, "On" } }),
+            number("GameVolume", "Sound volume", "Overall volume.", 100, 0, 100, 10, 0, "%"),
+            number("GameMusic", "Music volume", "Music only.", 100, 0, 100, 10, 0, "%"),
         } },
     };
     for (const Page& pg : pages_)
@@ -676,6 +687,53 @@ void gameButton(Canvas& c, const SettingsPanel::Hit& h, const std::string& label
 }
 
 } // namespace
+
+void SettingsPanel::drawHintIcon(Canvas& c, const std::string& label)
+{
+    const Color body = rgb(28, 30, 34, 235), line = rgb(255, 255, 255);
+    const float mid = kHintIcon / 2.f;
+    Font& bold = fontBold();
+    const bool left = label.rfind("Left ", 0) == 0, right = label.rfind("Right ", 0) == 0;
+    const std::string side = left ? "L" : right ? "R" : "";
+    const auto has = [&](const char* part) { return label.find(part) != std::string::npos; };
+    const auto outlined = [&](float x, float y, float w, float h, float radius) {
+        c.fillRoundRect(x, y, w, h, radius, body);
+        c.strokeRoundRect(x, y, w, h, radius, 6, line);
+    };
+    c.clear(rgb(0, 0, 0, 0));
+    if (has("Trigger"))
+    {
+        outlined(18, 6, 92, 116, 40);
+        c.text(bold, side + "T", mid, mid, 60, line, Align::Center);
+    }
+    else if (has("Grip"))
+    {
+        outlined(26, 4, 76, 120, 22);
+        c.text(bold, side, mid, 48, 58, line, Align::Center);
+        c.text(bold, "GRIP", mid, 92, 30, line, Align::Center);
+    }
+    else if (has("stick") || has("Stick") || has("Trackpad"))
+    {
+        c.fillCircle(mid, mid, 60, body);
+        c.strokeCircle(mid, mid, 57, 6, line);
+        c.fillCircle(mid, mid, 34, line);
+        c.text(bold, side, mid, mid, 50, body, Align::Center);
+    }
+    else if (label.size() <= 2)
+    {
+        c.fillCircle(mid, mid, 60, body);
+        c.strokeCircle(mid, mid, 57, 6, line);
+        c.text(bold, label, mid, mid, 76, line, Align::Center);
+    }
+    else
+    {
+        // something unexpected: its name, shrunk to fit
+        float px = 40;
+        while (px > 14 && c.textWidth(bold, label, px) > kHintIcon - 14) px -= 2;
+        outlined(3, 34, kHintIcon - 6, 60, 16);
+        c.text(bold, label, mid, mid, px, line, Align::Center);
+    }
+}
 
 void SettingsPanel::drawTab(Canvas& c, bool hot, const char* label)
 {

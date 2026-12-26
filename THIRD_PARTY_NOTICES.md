@@ -11,7 +11,7 @@ paths listed (or in the upstream repository for submodules).
 | [portal2-vr-enriched](https://github.com/oxenar7/portal2-vr-enriched) (oxenar7) | menu detection, menu sounds, save and chapter listing of the VR menus (`L4D2VR/vgui_abi.*`, `L4D2VR/menu/save_list.*`) | GPL v3 | upstream, `COPYING` |
 | [portal2vr_dxvk2.7.1](https://github.com/BurntToast33/portal2vr_dxvk2.7.1) (BurntToast33) | gun effect position fix | check upstream | upstream |
 | [VirtualFortress2](https://github.com/PinkMilkProductions/VirtualFortress2), [gmcl_openvr](https://github.com/Planimeter/gmcl_openvr/) | code the mod reuses (via l4d2vr) | no license found | upstream |
-| [DXVK (VR fork)](https://github.com/fholger/dxvk_l4d2vr) | Direct3D 9 translation, built into `d3d9.dll` | zlib | `dxvk/LICENSE` (submodule) |
+| [DXVK (VR fork)](https://github.com/fholger/dxvk_l4d2vr) | Direct3D 9 translation, built into `d3d9.dll` | zlib | `dxvk/LICENSE` (modified copy, see `dxvk/CHANGES.md`) |
 | [MinHook](https://github.com/TsudaKageyu/minhook) | function hooking | BSD 2-Clause | `thirdparty/minhook/LICENSE.txt` (submodule) |
 | [OpenVR SDK](https://github.com/ValveSoftware/openvr) | SteamVR API (`openvr_api.dll`, headers) | BSD 3-Clause (Valve) | `thirdparty/openvr/LICENSE` |
 | [Source SDK 2013](https://github.com/ValveSoftware/source-sdk-2013/) | engine interface headers in `L4D2VR/sdk/` | Source 1 SDK License (Valve) | `L4D2VR/sdk/LICENSE.txt` |

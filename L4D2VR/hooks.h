@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <iostream>
 #include <d3d9.h>
 #include "MinHook.h"
@@ -91,6 +92,7 @@ typedef void(__thiscall *tDrawModelExecute)(void *thisptr, void *renderContext, 
 typedef void(__thiscall *tPushRenderTargetAndViewport)(void *thisptr, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);
 typedef void(__thiscall *tPopRenderTargetAndViewport)(void *thisptr);
 typedef void(__thiscall *tVgui_Paint)(void *thisptr, int mode);
+typedef void(__thiscall *tRumbleEffect)(void *thisptr, int userID, int effect, int data, int flags);
 typedef int(__cdecl *tIsSplitScreen)();
 typedef DWORD *(__thiscall *tPrePushRenderTarget)(void *thisptr, int a2);
 typedef ITexture* (__thiscall* tGetFullScreenTexture)();
@@ -122,6 +124,9 @@ typedef Vector* (__thiscall* tWeapon_ShootPosition)(void* thisptr, Vector* shoot
 typedef double(__thiscall* tComputeError)(void* thisptr);
 typedef bool(__thiscall* tUpdateObject)(void* thisptr, void* pPlayer, float flError, bool bIsTeleport);
 typedef bool(__thiscall* tUpdateObjectVM)(void* thisptr, void* pPlayer, float flError);
+typedef void*(__thiscall* tCarryAngles)(void* thisptr, QAngle* out, const QAngle* relative, void* pPlayer);
+typedef void(__thiscall* tSetCarryTarget)(void* thisptr, const Vector* position, const QAngle* angles, bool bIsTeleport);
+typedef bool(__cdecl* tPreferredCarryAngles)(void* entity, void* pPlayer, const void* playerMatrix, QAngle* out);
 typedef void(__thiscall* tRotateObject)(void* thisptr, void* pPlayer, float fRotAboutUp, float fRotAboutRight, bool bUseWorldUpInsteadOfPlayerUp);
 typedef QAngle&(__thiscall* tEyeAngles)(void* thisptr);
 
@@ -138,6 +143,9 @@ typedef void*(__cdecl* tGetPortalPlayer)(int index);
 typedef int(__cdecl* tPrecacheParticleSystem)(const char* pParticleSystemName);
 typedef void(__thiscall* tPrecache)(void* thisptr);
 typedef bool(__thiscall* tCHudCrosshair_ShouldDraw)(void* thisptr);
+typedef const char *(__thiscall *tLocatorKeyIcon)(void *thisptr, char *iconName, int iconNameSize);
+typedef void(__thiscall *tLocatorDrawKeyName)(void *thisptr, void *hint, const char *name, int x, int y, int blank);
+typedef const char *(__thiscall *tSymbolString)(const void *symbol);
 
 typedef void*(__cdecl* tUTIL_Portal_FirstAlongRay)(const Ray_t& ray, float& fMustBeCloserThan);
 typedef float(__cdecl* tUTIL_IntersectRayWithPortal)(const Ray_t& ray, const void* pPortal);
@@ -170,6 +178,8 @@ public:
 	static inline Hook<tPushRenderTargetAndViewport> hkPushRenderTargetAndViewport;
 	static inline Hook<tPopRenderTargetAndViewport> hkPopRenderTargetAndViewport;
 	static inline Hook<tVgui_Paint> hkVgui_Paint;
+	static inline Hook<tRumbleEffect> hkRumbleEffect;
+	static void __fastcall dRumbleEffect(void *ecx, void *edx, int userID, int effect, int data, int flags);
 	static inline Hook<tIsSplitScreen> hkIsSplitScreen;
 	static inline Hook<tPrePushRenderTarget> hkPrePushRenderTarget;
 	static inline Hook<tGetFullScreenTexture> hkGetFullScreenTexture;
@@ -197,6 +207,9 @@ public:
 	static inline Hook<tComputeError> hkComputeError;
 	static inline Hook<tUpdateObject> hkUpdateObject;
 	static inline Hook<tUpdateObjectVM> hkUpdateObjectVM;
+	static inline Hook<tCarryAngles> hkCarryAngles;
+	static inline Hook<tSetCarryTarget> hkSetCarryTarget;
+	static inline Hook<tPreferredCarryAngles> hkPreferredCarryAngles;
 	static inline Hook<tRotateObject> hkRotateObject;
 	static inline Hook<tEyeAngles> hkEyeAngles;
 
@@ -209,6 +222,10 @@ public:
 	static inline Hook<tSetDrawOnlyForSplitScreenUser> hkSetDrawOnlyForSplitScreenUser;
 	static inline Hook<tClientThink> hkClientThink;
 	static inline Hook<tCHudCrosshair_ShouldDraw> hkCHudCrosshair_ShouldDraw;
+	static inline Hook<tCHudCrosshair_ShouldDraw> hkQuickInfo_ShouldDraw;
+	static inline Hook<tLocatorKeyIcon> hkLocatorKeyIcon;
+	static inline tSymbolString SymbolString = nullptr;
+	static inline Hook<tLocatorDrawKeyName> hkLocatorDrawKeyName;
 	static inline Hook<tCWeaponPortalgun_FirePortal> hkCWeaponPortalgun_FirePortal;
 
 	//Precache
@@ -271,6 +288,11 @@ public:
 	static inline tSetControlPointEntity SetControlPointEntity = nullptr;
 	static inline tGetViewModel GetViewModel = nullptr;
 	static inline tGetHeldObject GetHeldObject = nullptr;
+	// How far in front of your hand the game is carrying, for drawing it there. Written by the server's carry code.
+	static inline std::atomic<float> m_CarryDistance{ 0.0f };
+	static inline std::atomic<float> m_CarryRadius{ 0.0f };
+	static inline std::atomic<unsigned long> m_CarryTick{ 0 };
+	static inline std::atomic<bool> m_CarryAimed{ false };
 	static inline Hook<tUpdateControlPoint> hkUpdateControlPoint;
 	typedef int(__thiscall *tDrawEffect)(void *, int, const void *);
 	static inline Hook<tDrawEffect> hkDrawEffect;
@@ -301,6 +323,7 @@ public:
 	static int __fastcall dDrawWorldGun(void *ecx, void *edx, int flags, const void *instance);
 	static bool __fastcall dIsRenderingPortal(void *ecx, void *edx);
 	static int PortalViewDepth();
+	static void DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void DrawThroughPortal(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dDrawModelExecute(void *ecx, void* edx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld);
 	static void __fastcall dPushRenderTargetAndViewport(void *ecx, void *edx, ITexture *pTexture, ITexture *pDepthTexture, int nViewX, int nViewY, int nViewW, int nViewH);
@@ -340,8 +363,13 @@ public:
 	static double __fastcall dComputeError(void* ecx, void* edx);
 	static bool __fastcall dUpdateObject(void* ecx, void* edx, void* pPlayer, float flError, bool bIsTeleport = false);
 	static bool __fastcall dUpdateObjectVM(void* ecx, void* edx, void* pPlayer, float flError);
+	static void* __fastcall dCarryAngles(void* ecx, void* edx, QAngle* out, const QAngle* relative, void* pPlayer);
+	static bool __cdecl dPreferredCarryAngles(void* entity, void* pPlayer, const void* playerMatrix, QAngle* out);
 	static void __fastcall dRotateObject(void* ecx, void* edx, void* pPlayer, float fRotAboutUp, float fRotAboutRight, bool bUseWorldUpInsteadOfPlayerUp);
 	static QAngle& __fastcall dEyeAngles(void* ecx, void* edx);
+	static void TurnWithHand(void* pPlayer, QAngle& angles);
+	static bool CarryHand(void* pPlayer, Vector& position, QAngle& angles);
+	static void __fastcall dSetCarryTarget(void* ecx, void* edx, const Vector* position, const QAngle* angles, bool bIsTeleport);
 
 	static int __fastcall dGetDefaultFOV(void* ecx, void* edx);
 	static double __fastcall dGetFOV(void* ecx, void* edx);
@@ -351,11 +379,18 @@ public:
 	static void __fastcall dClientThink(void* ecx, void* edx);
 	static void PrecacheLaserParticle();
 	static bool __fastcall dCHudCrosshair_ShouldDraw(void* ecx, void* edx);
+	static bool __fastcall dQuickInfo_ShouldDraw(void *ecx, void *edx);
+	static void __fastcall dLocatorDrawKeyName(void *ecx, void *edx, void *hint, const char *name, int x, int y, int blank);
+	static const char *__fastcall dLocatorKeyIcon(void *ecx, void *edx, char *iconName, int iconNameSize);
 
 	static void* __fastcall dCWeaponPortalgun_FirePortal(void* ecx, void* edx, bool bPortal2, Vector* pVector = 0);
 
 	static inline int m_PushHUDStep;
 	static inline bool m_PushedHud;
+	static inline void *m_EngineVGui = nullptr;		// "this" of VGui_Paint, seen on its first call
+	static inline bool m_DrawingEyes = false;
+	static inline bool m_CapturingHud = false;
+	static void CaptureHud();
 
 	static inline tCreatePingPointer CreatePingPointer;
 	static inline tGetPortalPlayer GetPortalPlayer;

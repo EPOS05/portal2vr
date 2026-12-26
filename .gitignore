@@ -416,3 +416,5 @@ venv/
 .pytest_cache/
 # Settings, logs and downloads of a launcher run from source: never commit them
 /launcher/data/
+# DXVK is part of this repository, and its logging code lives in a folder the "log" rule above would skip
+!/dxvk/src/util/log/

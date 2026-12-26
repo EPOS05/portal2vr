@@ -1,4 +1,6 @@
 #include "hooks.h"
+#include "menu/settings_panel.h"
+#include "mod_log.h"
 #include "game.h"
 #include "texture.h"
 #include "sdk.h"
@@ -64,6 +66,19 @@ Hooks::Hooks(Game *game)
 	hkSetDrawOnlyForSplitScreenUser.enableHook();
 	//kClientThink.enableHook();
 	hkCHudCrosshair_ShouldDraw.enableHook();
+	if (hkLocatorDrawKeyName.pTarget)
+		hkLocatorDrawKeyName.enableHook();
+	if (hkLocatorKeyIcon.pTarget)
+		hkLocatorKeyIcon.enableHook();
+	if (hkQuickInfo_ShouldDraw.pTarget)
+		hkQuickInfo_ShouldDraw.enableHook();
+	hkVgui_Paint.enableHook();
+
+	if (m_Game->m_Offsets->RumbleEffect.address)
+	{
+		hkRumbleEffect.createHook((LPVOID)m_Game->m_Offsets->RumbleEffect.address, &dRumbleEffect);
+		hkRumbleEffect.enableHook();
+	}
 }
 
 Hooks::~Hooks()
@@ -161,6 +176,21 @@ int Hooks::initSourceHooks()
 	hkUpdateObject.createHook((LPVOID)(m_Game->m_Offsets->UpdateObject.address), &dUpdateObject);
 	hkUpdateObjectVM.createHook((LPVOID)(m_Game->m_Offsets->UpdateObjectVM.address), &dUpdateObjectVM);
 	hkRotateObject.createHook((LPVOID)(m_Game->m_Offsets->RotateObject.address), &dRotateObject);
+	if (m_Game->m_Offsets->CarryAngles.address)
+	{
+		hkCarryAngles.createHook((LPVOID)m_Game->m_Offsets->CarryAngles.address, &dCarryAngles);
+		hkCarryAngles.enableHook();
+	}
+	if (m_Game->m_Offsets->SetCarryTarget.address)
+	{
+		hkSetCarryTarget.createHook((LPVOID)m_Game->m_Offsets->SetCarryTarget.address, &dSetCarryTarget);
+		hkSetCarryTarget.enableHook();
+	}
+	if (m_Game->m_Offsets->PreferredCarryAngles.address)
+	{
+		hkPreferredCarryAngles.createHook((LPVOID)m_Game->m_Offsets->PreferredCarryAngles.address, &dPreferredCarryAngles);
+		hkPreferredCarryAngles.enableHook();
+	}
 	hkEyeAngles.createHook((LPVOID)(m_Game->m_Offsets->EyeAngles.address), &dEyeAngles);
 
 	// Portal Gun VFX
@@ -173,6 +203,17 @@ int Hooks::initSourceHooks()
 	CreatePingPointer = (tCreatePingPointer)m_Game->m_Offsets->CreatePingPointer.address;
 	hkSetDrawOnlyForSplitScreenUser.createHook((LPVOID)m_Game->m_Offsets->SetDrawOnlyForSplitScreenUser.address, &dSetDrawOnlyForSplitScreenUser);
 	hkCHudCrosshair_ShouldDraw.createHook((LPVOID)m_Game->m_Offsets->CHudCrosshair_ShouldDraw.address, &dCHudCrosshair_ShouldDraw);
+	if (m_Game->m_Offsets->CHUDQuickInfo_ShouldDraw.address)
+		hkQuickInfo_ShouldDraw.createHook((LPVOID)m_Game->m_Offsets->CHUDQuickInfo_ShouldDraw.address, &dQuickInfo_ShouldDraw);
+	const uintptr_t updateBinding = m_Game->m_Offsets->Locator_UpdateBinding.address;
+	if (m_Game->m_Offsets->Locator_KeyIcon.address && updateBinding)
+	{
+		// the call at +0x0E turns the binding's symbol into text
+		SymbolString = reinterpret_cast<tSymbolString>(updateBinding + 0x13 + *reinterpret_cast<const int *>(updateBinding + 0x0F));
+		hkLocatorKeyIcon.createHook((LPVOID)m_Game->m_Offsets->Locator_KeyIcon.address, &dLocatorKeyIcon);
+		if (m_Game->m_Offsets->Locator_DrawKeyName.address)
+			hkLocatorDrawKeyName.createHook((LPVOID)m_Game->m_Offsets->Locator_DrawKeyName.address, &dLocatorDrawKeyName);
+	}
 
 	//
 	EntityIndex = (tEntindex)m_Game->m_Offsets->CBaseEntity_entindex.address;
@@ -180,6 +221,78 @@ int Hooks::initSourceHooks()
 	GetFullScreenTexture = (tGetFullScreenTexture)m_Game->m_Offsets->GetFullScreenTexture.address;
 	return 1;
 } 
+
+// Hints name keyboard keys. Name the controller button that does the same instead.
+const char *__fastcall Hooks::dLocatorKeyIcon(void *ecx, void *edx, char *iconName, int iconNameSize)
+{
+	const char *key = hkLocatorKeyIcon.fOriginal(ecx, iconName, iconNameSize);
+	if (!m_VR->m_IsVREnabled)
+		return key;
+
+	// The hint holds a binding such as "+use" (or several, split by ';') and cycles through the keys for it.
+	const uint8_t *hint = static_cast<const uint8_t *>(ecx);
+	const char *binding = SymbolString(hint + 0x12C);      // (+0x11C is the caption)
+	if (!binding)
+		return key;
+	const int keys = *reinterpret_cast<const int *>(hint + 0x38);
+	const int current = keys > 0 ? *reinterpret_cast<const int *>(hint + 0x2C) % keys : 0;
+	int skip = keys > 0 && current >= 0 && current < 8 ? *reinterpret_cast<const int *>(hint + 0x5C + current * 4) : 0;
+	for (; skip > 0 && strchr(binding, ';'); --skip)
+		binding = strchr(binding, ';') + 1;
+
+	const std::string command(binding, strcspn(binding, ";"));
+	static std::string lastLogged;
+	if (command != lastLogged)
+		modLog("mod", "Hint for '" + (lastLogged = command) + "'");
+	const char *button = m_VR->HintButton(command);
+	if (!button)
+		return key;
+	// No key cap behind it: the button's picture is drawn in place of the name (below).
+	strncpy_s(iconName, iconNameSize, hkLocatorDrawKeyName.pTarget ? "icon_blank" : "icon_key_wide", _TRUNCATE);
+	return button;
+}
+
+// Where a hint writes its key name: for a controller button, draw the button instead.
+void __fastcall Hooks::dLocatorDrawKeyName(void *ecx, void *edx, void *hint, const char *name, int x, int y, int blank)
+{
+	bool ours = false;
+	for (const auto &button : m_VR->m_HintButtons)
+		ours = ours || (name && !button.second.empty() && name == button.second.c_str());
+	if (!ours)
+		return hkLocatorDrawKeyName.fOriginal(ecx, hint, name, x, y, blank);
+
+	// The game's drawing surface, by the places in its method list that client.dll itself calls
+	void *surface = m_Game->m_VguiSurface;
+	void **methods = *reinterpret_cast<void ***>(surface);
+	const auto setColor = reinterpret_cast<void(__thiscall *)(void *, int, int, int, int)>(methods[14]);
+	const auto setPixels = reinterpret_cast<void(__thiscall *)(void *, int, const unsigned char *, int, int)>(methods[36]);
+	const auto setTexture = reinterpret_cast<void(__thiscall *)(void *, int)>(methods[37]);
+	const auto drawRect = reinterpret_cast<void(__thiscall *)(void *, int, int, int, int)>(methods[39]);
+	const auto newTexture = reinterpret_cast<int(__thiscall *)(void *, bool)>(methods[41]);
+
+	static std::map<std::string, int> textures;
+	int &texture = textures[name];
+	if (!texture)
+	{
+		menu::Canvas picture(menu::SettingsPanel::kHintIcon, menu::SettingsPanel::kHintIcon);
+		menu::SettingsPanel::drawHintIcon(picture, name);
+		texture = newTexture(surface, true);
+		setPixels(surface, texture, picture.data(), picture.width(), picture.height());
+	}
+
+	const uint8_t *target = static_cast<const uint8_t *>(hint);
+	const int half = *reinterpret_cast<const int *>(target + 0xD8) * 7 / 20;  // 70% of the hint's icon space
+	const int alpha = std::clamp(*reinterpret_cast<const int *>(target + 0xE0), 0, 255);    // it fades
+	setColor(surface, 255, 255, 255, alpha);
+	setTexture(surface, texture);
+	drawRect(surface, x - half, y - half, x + half, y + half);
+}
+
+// A crosshair stuck to your face is no use when you aim with your hand.
+bool __fastcall Hooks::dQuickInfo_ShouldDraw(void *ecx, void *edx)
+{
+	return !m_VR->m_IsVREnabled && hkQuickInfo_ShouldDraw.fOriginal(ecx);
+}
 
 bool __fastcall Hooks::dCHudCrosshair_ShouldDraw(void* ecx, void* edx) {
 	bool shouldDraw = hkCHudCrosshair_ShouldDraw.fOriginal(ecx);
@@ -222,7 +335,7 @@ static Hook<tCalcViewModelLag> hkCalcViewModelLag;
 static void __fastcall dCalcViewModelLag(void *viewModel, void *edx, Vector &origin, QAngle &angles, QAngle &originalAngles)
 {
 	const VR *vr = g_Game->m_VR;
-	if (!vr->m_IsVREnabled || !vr->m_SteadyGun)
+	if (!vr->m_IsVREnabled)
 		hkCalcViewModelLag.fOriginal(viewModel, origin, angles, originalAngles);
 }
 
@@ -283,14 +396,14 @@ void Hooks::initViewModelHooks()
 // In VR the gun stays where the hand is: no swinging while walking.
 void __fastcall Hooks::dAddViewmodelBob(void *ecx, void *edx, void *viewModel, Vector &origin, QAngle &angles)
 {
-	if (!m_VR->m_IsVREnabled || !m_VR->m_SteadyGun)
+	if (!m_VR->m_IsVREnabled)
 		hkAddViewmodelBob.fOriginal(ecx, viewModel, origin, angles);
 }
 
 // The game shifts effects on the gun to make up for a separate viewmodel field of view; VR has none.
 void __cdecl Hooks::dFormatViewModelAttachment(void *player, Vector &origin, bool inverse)
 {
-	if (!m_VR->m_IsVREnabled || !m_VR->m_GunEffectFix)
+	if (!m_VR->m_IsVREnabled)
 		hkFormatViewModelAttachment.fOriginal(player, origin, inverse);
 }
 
@@ -465,6 +578,7 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	rndrContext->SetRenderTarget(m_VR->m_LeftEyeTexture);
 	rndrContext->Release();
 	m_CopyNear = leftEyeView.zNear;
+	m_DrawingEyes = true;
 	hkRenderView.fOriginal(ecx, leftEyeView, hudViewSetup, nClearFlags, whatToDraw);
 	
 	// Right eye CViewSetup
@@ -500,6 +614,9 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	rndrContext->Release();
 	m_CopyNear = rightEyeView.zNear;
 	hkRenderView.fOriginal(ecx, rightEyeView, hudViewSetup, nClearFlags, whatToDraw);
+	m_DrawingEyes = false;
+	if (!pauseMenu)
+		CaptureHud();
 
 	m_VR->m_HideOwnModel = false;
 	m_PushedHud = false;
@@ -568,11 +685,11 @@ bool __fastcall Hooks::dCreateMove(void *ecx, void *edx, float flInputSampleTime
 
 			if (cmd->sidemove > 0.0f)
 			{
-				cmd->buttons |= IN_MOVELEFT;
+				cmd->buttons |= IN_MOVERIGHT;
 			}
 			else if (cmd->sidemove < 0.0f)
 			{
-				cmd->buttons |= IN_MOVERIGHT;
+				cmd->buttons |= IN_MOVELEFT;
 			}
 
 		}
@@ -588,6 +705,28 @@ bool __fastcall Hooks::dCreateMove(void *ecx, void *edx, float flInputSampleTime
 				const float speed = std::clamp(behind * 10.0f, 100.0f, 175.0f);
 				cmd->forwardmove += (toHead.x * cosf(yaw) + toHead.y * sinf(yaw)) / behind * speed;
 				cmd->sidemove += (toHead.x * sinf(yaw) - toHead.y * cosf(yaw)) / behind * speed;
+			}
+		}
+
+		// Use what the gun points at: while use is held, the game is told you look from your eyes to the aim
+		// point. The headset view is not affected. Movement is turned so you keep walking the same way.
+		VMatrix unused;
+		if ((m_VR->m_HeldCommands & (1u << VR::Held_Use))
+			&& !m_VR->PortalBetween(m_VR->GetRightControllerAbsPos(), unused))
+		{
+			const Vector to = m_VR->m_UseAimPos - m_VR->m_SetupOrigin;
+			const float flat = sqrtf(to.x * to.x + to.y * to.y);
+			if (flat > 0.1f || fabsf(to.z) > 0.1f)
+			{
+				constexpr float kDegrees = 180.0f / 3.14159265f;
+				const float yaw = atan2f(to.y, to.x) * kDegrees;
+				const float turn = (cmd->viewangles.y - yaw) / kDegrees;
+				const float forward = cmd->forwardmove, side = cmd->sidemove;
+				cmd->forwardmove = forward * cosf(turn) + side * sinf(turn);
+				cmd->sidemove = side * cosf(turn) - forward * sinf(turn);
+				cmd->viewangles.x = -atan2f(to.z, flat) * kDegrees;
+				cmd->viewangles.y = yaw;
+				cmd->viewangles.z = 0;
 			}
 		}
 	}
@@ -750,6 +889,61 @@ void Hooks::DrawThroughPortal(void *ecx, void *renderContext, void *state, const
 
 	ModelRenderInfo_t there = info;
 	there.origin = m_VR->m_EffectsPortal * info.origin;
+	hkDrawModelExecute.fOriginal(ecx, renderContext, state, there, moved);
+}
+
+// Where an entity with this position and these angles puts its model.
+static void PlaceMatrix(const Vector &origin, const QAngle &angles, matrix3x4_t &out)
+{
+	Vector forward, right, up;
+	QAngle::AngleVectors(angles, &forward, &right, &up);
+	const float axes[3][4] = {
+		{ forward.x, -right.x, up.x, origin.x },
+		{ forward.y, -right.y, up.y, origin.y },
+		{ forward.z, -right.z, up.z, origin.z },
+	};
+	memcpy(&out, axes, sizeof(axes));
+}
+
+// The carried object. The real one is a physics body that follows your hand a few server ticks late and in uneven
+// steps, which showed as trailing and stutter. Draw it where your hand has it now instead, by moving its bones.
+void Hooks::DrawAtHand(void *ecx, void *renderContext, void *state, const ModelRenderInfo_t &info, void *pCustomBoneToWorld)
+{
+	constexpr int kMaxBones = 256;
+	const uint8_t *studio = state ? *static_cast<const uint8_t *const *>(state) : nullptr;
+	const int count = studio && !IsBadReadPtr(studio, 160) && memcmp(studio, "IDST", 4) == 0
+		? *reinterpret_cast<const int *>(studio + 156) : 0;
+	if (!pCustomBoneToWorld || count < 1 || count > kMaxBones || IsBadReadPtr(pCustomBoneToWorld, count * sizeof(matrix3x4_t)))
+		return hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
+
+	// The change that takes the object from where the game has it to where your hand has it.
+	matrix3x4_t from, to, back, change;
+	PlaceMatrix(info.origin, info.angles, from);
+	PlaceMatrix(m_VR->m_HeldDrawAt, m_VR->m_HeldDrawTurned ? m_VR->m_HeldDrawAngles : info.angles, to);
+	const float *f = reinterpret_cast<const float *>(&from);
+	float *inverse = reinterpret_cast<float *>(&back);
+	for (int row = 0; row < 3; ++row)
+	{
+		for (int column = 0; column < 3; ++column)
+			inverse[row * 4 + column] = f[column * 4 + row];
+		inverse[row * 4 + 3] = -(f[row] * f[3] + f[4 + row] * f[7] + f[8 + row] * f[11]);
+	}
+	ConcatTransforms(to, back, change);
+
+	static matrix3x4_t moved[kMaxBones];
+	const matrix3x4_t *bones = static_cast<const matrix3x4_t *>(pCustomBoneToWorld);
+	for (int i = 0; i < count; ++i)
+		ConcatTransforms(change, bones[i], moved[i]);
+
+	static bool logged = false;
+	if (!logged)
+	{
+		logged = true;
+		modLog("mod", "Carried object is drawn at the hand");
+	}
+
+	ModelRenderInfo_t there = info;
+	there.origin = m_VR->m_HeldDrawAt;
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, there, moved);
 }
 
@@ -1132,6 +1326,9 @@ void Hooks::dDrawModelExecute(void *ecx, void *edx, void *renderContext, void *s
 	if (name && strstr(name, "v_portalgun"))
 		m_GunDrawn = true;
 
+	if (m_VR->m_HeldRenderable && info.pRenderable == m_VR->m_HeldRenderable)
+		return DrawAtHand(ecx, renderContext, state, info, pCustomBoneToWorld);
+
 	hkDrawModelExecute.fOriginal(ecx, renderContext, state, info, pCustomBoneToWorld);
 }
 
@@ -1183,16 +1380,56 @@ void Hooks::dPopRenderTargetAndViewport(void *ecx, void *edx)
 	hkPopRenderTargetAndViewport.fOriginal(ecx);
 }
 
-void Hooks::dVGui_Paint(void *ecx, void *edx, int mode)
+void __fastcall Hooks::dVGui_Paint(void *ecx, void *edx, int mode)
 {
-	if (!m_VR->m_CreatedVRTextures || m_VR->m_Game->m_VguiSurface->IsCursorVisible())
-		return hkVgui_Paint.fOriginal(ecx, mode);
-
-
-	if (m_PushedHud)
-		mode = PAINT_UIPANELS | PAINT_INGAMEPANELS;
-
+	m_EngineVGui = ecx;
+	// Painted into an eye, the HUD ends up small in its top left corner. CaptureHud paints it properly.
+	if (m_DrawingEyes && !m_Game->m_VguiSurface->IsCursorVisible())
+		return;
 	hkVgui_Paint.fOriginal(ecx, mode);
+}
+
+// Every vibration the game asks for passes here, gamepad or not (the server sends its own too). In VR the mod plays
+// them on the controllers itself and the game keeps quiet: its gamepad rumble can reach the controllers as well,
+// doubling everything, ignoring the vibration setting and buzzing on if a looping one was running.
+void __fastcall Hooks::dRumbleEffect(void *ecx, void *edx, int userID, int effect, int data, int flags)
+{
+	if (!m_VR->m_IsVREnabled)
+		return hkRumbleEffect.fOriginal(ecx, userID, effect, data, flags);
+	// The game only fills the low byte of the last three.
+	if (userID == 0)
+		m_VR->OnGameRumble(ecx, effect & 0xFF, data & 0xFF, flags & 0xFF);
+}
+
+// Paints the HUD into its own texture, which SteamVR shows as a panel (VR::ShowHudPanel).
+void Hooks::CaptureHud()
+{
+	if (!m_EngineVGui || !m_VR->m_HUDTexture || m_Game->m_VguiSurface->IsCursorVisible())
+		return;
+
+	IMatRenderContext *context = m_Game->m_MaterialSystem->GetRenderContext();
+	int width, height;
+	context->GetWindowSize(width, height);
+	context->OverrideAlphaWriteEnable(true, true);
+	context->ClearColor4ub(0, 0, 0, 0);
+
+	// The game's own functions, through the trampolines of the (never enabled) hooks.
+	// The whole texture is cleared, not only the window-sized corner the HUD uses: SteamVR blends in the pixels just
+	// past that corner, which showed as a thin line along the panel's right and bottom edges.
+	hkPushRenderTargetAndViewport.fOriginal(context, m_VR->m_HUDTexture, nullptr, 0, 0, m_VR->m_RenderWidth, m_VR->m_RenderHeight);
+	context->ClearBuffers(true, false);
+	hkPopRenderTargetAndViewport.fOriginal(context);
+	hkPushRenderTargetAndViewport.fOriginal(context, m_VR->m_HUDTexture, nullptr, 0, 0, width, height);
+
+	m_CapturingHud = true;
+	hkVgui_Paint.fOriginal(m_EngineVGui, PAINT_UIPANELS | PAINT_INGAMEPANELS);
+	m_CapturingHud = false;
+
+	context->OverrideAlphaWriteEnable(false, true);
+	context->ClearColor4ub(0, 0, 0, 255);
+	hkPopRenderTargetAndViewport.fOriginal(context);
+	context->Release();
+	m_VR->m_HudCaptured = true;
 }
 
 int Hooks::dIsSplitScreen()
@@ -1221,13 +1458,23 @@ Vector* Hooks::dWeapon_ShootPosition(void* ecx, void* edx, Vector* eyePos)
 {
 	Vector* result = hkWeapon_ShootPosition.fOriginal(ecx, eyePos);
 
-	int localIndex = m_Game->m_EngineClient->GetLocalPlayer();
-	int index = EntityIndex(ecx);
+	// Where the game carries objects and starts portal shots from. Only while it does that: many kinds of object
+	// share this function, and for players it doubles as where they hear from.
+	if (!m_VR->m_OverrideEyeAngles)
+		return result;
 
-	auto vrPlayer = m_Game->m_PlayersVRInfo[index];
+	const int index = EntityIndex(ecx);
+	if (index <= 0 || index >= static_cast<int>(m_Game->m_PlayersVRInfo.size()))
+		return result;
 
-	if (m_VR->m_IsVREnabled && localIndex == index) {
-		*result = m_VR->GetRightControllerAbsPos();	
+	const auto &vrPlayer = m_Game->m_PlayersVRInfo[index];
+	if (m_VR->m_IsVREnabled && index == m_Game->m_EngineClient->GetLocalPlayer())
+	{
+		// With the hand past a portal the game's carry logic, which starts at your head, is left alone.
+		VMatrix unused;
+		const Vector hand = m_VR->GetRightControllerAbsPos();
+		if (!m_VR->PortalBetween(hand, unused))
+			*result = hand;
 	}
 	else if (vrPlayer.isUsingVR)
 	{
@@ -1243,6 +1490,11 @@ void* Hooks::dCWeaponPortalgun_FirePortal(void* ecx, void* edx, bool bPortal2, V
 	m_VR->m_OverrideEyeAngles = true;
 
 	auto result = hkCWeaponPortalgun_FirePortal.fOriginal(ecx, bPortal2, pVector);
+
+	// A kick in the gun hand for your own shot (not your co-op partner's).
+	void *owner = GetOwner(ecx);
+	if (m_VR->m_IsVREnabled && owner && EntityIndex(owner) == m_Game->m_EngineClient->GetLocalPlayer())
+		m_VR->Pulse(true, 0.06f, 0.8f);
 
 	if (!wasTrue)
 		m_VR->m_OverrideEyeAngles = false;
@@ -1295,6 +1547,9 @@ void __fastcall Hooks::dPlayerPortalled(void* ecx, void* edx, void* a2, __int64 
 	QAngle angAbsRotationAfter;
 	m_Game->m_EngineClient->GetViewAngles(angAbsRotationAfter);
 
+	if (m_VR->m_IsVREnabled && ecx == m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer()))
+		m_VR->Pulse(false, 0.08f, 0.35f);
+
 	if (angAbsRotationBefore != angAbsRotationAfter) {
 		m_VR->m_PortalRotationOffset = angAbsRotationAfter - angAbsRotationBefore;
 		m_VR->m_ApplyPortalRotationOffset = true;
@@ -1324,7 +1579,7 @@ bool Hooks::ScreenTransform(const Vector& point, Vector* pScreen, int width, int
 
 int __fastcall Hooks::dDrawSelf(void* ecx, void* edx, int x, int y, int w, int h, const void* clr, float flApparentZ) {
 	// The HUD isn't shown in the headset; what these draws leave there is the game's crosshair, stuck in a corner.
-	if (m_VR->m_IsVREnabled && !m_Game->m_VguiSurface->IsCursorVisible())
+	if (m_VR->m_IsVREnabled && !m_Game->m_VguiSurface->IsCursorVisible() && !m_CapturingHud)
 		return 0;
 
 	return hkDrawSelf.fOriginal(ecx, x, y, w, h, clr, flApparentZ);
@@ -1414,13 +1669,149 @@ double __fastcall Hooks::dComputeError(void* ecx, void* edx) {
 	return computedError;
 }
 
+// The player whose carried object is being moved right now, the object, and whether it is one you aim with
+// (a redirection cube). The last two are learnt while the game works out which way the object faces.
+static thread_local void *s_Carrier = nullptr;
+static thread_local const uint8_t *s_Carried = nullptr;
+static thread_local bool s_CarriedIsAimed = false;
+
+// Where the carrying player's hand is and where it points. False when the game's own carry logic should be left
+// alone: not a VR player, or the hand is past a portal.
+bool Hooks::CarryHand(void *pPlayer, Vector &position, QAngle &angles)
+{
+	const int index = EntityIndex(pPlayer);
+	if (!m_VR->m_IsVREnabled || index <= 0 || index >= static_cast<int>(m_Game->m_PlayersVRInfo.size()))
+		return false;
+
+	if (index == m_Game->m_EngineClient->GetLocalPlayer())
+	{
+		VMatrix unused;
+		position = m_VR->GetRightControllerAbsPos();
+		angles = m_VR->GetRightControllerAbsAngle();
+		return !m_VR->PortalBetween(position, unused);
+	}
+
+	const auto &vrPlayer = m_Game->m_PlayersVRInfo[index];
+	position = vrPlayer.controllerPos;
+	angles = vrPlayer.controllerAngle;
+	return vrPlayer.isUsingVR;
+}
+
+// Turns a carried object by the difference between where the hand points and where the body faces.
+void Hooks::TurnWithHand(void *pPlayer, QAngle &angles)
+{
+	Vector position;
+	QAngle hand;
+	if (!CarryHand(pPlayer, position, hand))
+		return;
+
+	// The hand's compass heading, which stays steady when it points far up or down.
+	Vector forward, right, up;
+	QAngle::AngleVectors(hand, &forward, &right, &up);
+	const float handYaw = atan2f(forward.y - up.y * forward.z, forward.x - up.x * forward.z);
+
+	// The body's heading, from the player's transform (brought up to date by the game just before this).
+	const uint8_t *transform = static_cast<const uint8_t *>(pPlayer) + 0x184;
+	const float bodyYaw = atan2f(*reinterpret_cast<const float *>(transform + 16), *reinterpret_cast<const float *>(transform));
+
+	angles.y += (handYaw - bodyYaw) * (180.0f / 3.14159265f);
+}
+
+// The game holds an object at a distance that changes with where you look and how your body stands, which in VR
+// reads as it drifting to and from your hand. Here it stays a fixed distance along the hand instead.
+void __fastcall Hooks::dSetCarryTarget(void *ecx, void *edx, const Vector *position, const QAngle *angles, bool bIsTeleport)
+{
+	Vector target = *position;
+	QAngle facing = *angles;
+
+	Vector hand;
+	QAngle pointing;
+	if (s_Carrier && CarryHand(s_Carrier, hand, pointing))
+	{
+		Vector forward, right, up;
+		QAngle::AngleVectors(pointing, &forward, &right, &up);
+
+		const float x = target.x - hand.x, y = target.y - hand.y, z = target.z - hand.z;
+		const float distance = sqrtf(x * x + y * y + z * z);
+		const float along = x * forward.x + y * forward.y + z * forward.z;
+
+		// Only a target out in front of the hand: one carried through a portal lies somewhere else entirely.
+		if (distance > 0.1f && distance < 250.0f && along > distance * 0.7f)
+		{
+			// The object's size (its collision radius), so big things are held further out than small ones.
+			float radius = s_Carried ? *reinterpret_cast<const float *>(s_Carried + 0x10C) : 34.0f;
+			if (!(radius > 8.0f && radius < 80.0f))
+				radius = 34.0f;
+
+			// Closer only when the game pulled it in, for a wall in the way.
+			const float held = (std::min)((std::max)(radius + m_VR->m_HeldObjectGap, 8.0f), distance);
+			target.x = hand.x + forward.x * held;
+			target.y = hand.y + forward.y * held;
+			target.z = hand.z + forward.z * held;
+
+			// A redirection cube sends the laser exactly where the hand points.
+			if (s_CarriedIsAimed)
+				facing = QAngle(pointing.x, pointing.y, 0.0f);
+
+			if (EntityIndex(s_Carrier) == m_Game->m_EngineClient->GetLocalPlayer())
+			{
+				m_CarryDistance = held;
+				m_CarryRadius = radius;
+				m_CarryAimed = s_CarriedIsAimed;
+				m_CarryTick = GetTickCount();
+			}
+
+			static const uint8_t *logged = nullptr;
+			if (s_Carried && s_Carried != logged)
+			{
+				logged = s_Carried;
+				modLog("mod", "Carrying: radius " + std::to_string(radius) + ", game distance "
+					+ std::to_string(distance) + ", held at " + std::to_string(held)
+					+ (s_CarriedIsAimed ? ", aimed by hand" : ""));
+			}
+		}
+	}
+
+	hkSetCarryTarget.fOriginal(ecx, &target, &facing, bIsTeleport);
+}
+
+void* __fastcall Hooks::dCarryAngles(void* ecx, void* edx, QAngle* out, const QAngle* relative, void* pPlayer) {
+	void *result = hkCarryAngles.fOriginal(ecx, out, relative, pPlayer);
+
+	// Objects flagged at +0x2049 are already turned from EyeAngles, which is the hand while carrying.
+	if (s_Carrier && s_Carrier == pPlayer && !*(static_cast<const uint8_t *>(ecx) + 0x2049))
+		TurnWithHand(pPlayer, *out);
+
+	return result;
+}
+
+bool __cdecl Hooks::dPreferredCarryAngles(void* entity, void* pPlayer, const void* playerMatrix, QAngle* out) {
+	const bool preferred = hkPreferredCarryAngles.fOriginal(entity, pPlayer, playerMatrix, out);
+
+	if (s_Carrier && s_Carrier == pPlayer)
+	{
+		s_Carried = static_cast<const uint8_t *>(entity);
+		// m_iClassname is at +0x60. The only cube with a way of its own to be held is the redirection cube.
+		const char *name = *reinterpret_cast<const char *const *>(s_Carried + 0x60);
+		s_CarriedIsAimed = preferred && name && !strcmp(name, "prop_weighted_cube");
+		if (preferred)
+			TurnWithHand(pPlayer, *out);
+	}
+
+	return preferred;
+}
+
 bool __fastcall Hooks::dUpdateObject(void* ecx, void* edx, void* pPlayer, float flError, bool bIsTeleport) {
 	bool wasTrue = m_VR->m_OverrideEyeAngles;
 
 	m_VR->m_OverrideEyeAngles = true;
+	s_Carrier = pPlayer;
+	s_Carried = nullptr;
+	s_CarriedIsAimed = false;
 
 	bool value = hkUpdateObject.fOriginal(ecx, pPlayer, flError, bIsTeleport);
 
+	s_Carrier = nullptr;
 	if (!wasTrue)
 		m_VR->m_OverrideEyeAngles = false;
 
@@ -1458,6 +1849,8 @@ QAngle& __fastcall Hooks::dEyeAngles(void* ecx, void* edx) {
 	if (m_VR->m_OverrideEyeAngles) {
 		int localIndex = m_Game->m_EngineClient->GetLocalPlayer();
 		int index = EntityIndex(ecx);
+		if (index <= 0 || index >= static_cast<int>(m_Game->m_PlayersVRInfo.size()))
+			return hkEyeAngles.fOriginal(ecx);
 
 		auto& vrPlayer = m_Game->m_PlayersVRInfo[index];
 

@@ -92,7 +92,7 @@ static void pauseMenuTests()
     p.back();
 
     clickRow(p, 4);                                                     // VR settings, then BACK returns here
-    CHECK(p.screen() == Screen::Settings && p.pages().size() == 4);
+    CHECK(p.screen() == Screen::Settings && p.pages().size() == 5);
     p.update();
     CHECK(p.layer(Panel::kLayerTabs).visible);
     host.lastAction.clear();
@@ -346,7 +346,7 @@ int main()
         auto ch = changedLayers();
         CHECK(has(ch, Panel::kLayerTabs) && has(ch, Panel::kLayerRow0) && !has(ch, Panel::kLayerBase));   // base is never re-sent
         CHECK(p.layer(Panel::kLayerHotTab0 + 1).canvas.width() > 1);
-        CHECK(p.layer(Panel::kLayerRow0 + 4).visible && !p.layer(Panel::kLayerRow0 + 5).visible);
+        CHECK(p.layer(Panel::kLayerRow0 + 6).visible && !p.layer(Panel::kLayerRow0 + 7).visible);
     }
     host.v["AimMode"] = 2;
     click(p, find(menu::SettingsPanel::Hit::Plus, 1));              // arrows walk through the options and wrap
@@ -372,7 +372,7 @@ int main()
     // Redrawing something that did not change must not cost an upload (USE DEFAULTS on defaults, reopening the panel).
     {
         p.setPage(0);
-        host.v["SnapTurning"] = 0; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1; host.v["VignetteWalking"] = 0; host.v["VignetteAfterPortal"] = 1; host.v["MenuDistance"] = 1.3;
+        host.v["SnapTurning"] = 1; host.v["SnapTurnAngle"] = 45; host.v["TurnSpeed"] = 0.15; host.v["6DOF"] = 1; host.v["VignetteWalking"] = 0; host.v["VignetteAfterPortal"] = 1; host.v["MenuDistance"] = 1.3;
         p.invalidate(); changedLayers();
         for (auto& h : p.hits()) if (h.type == menu::SettingsPanel::Hit::ResetPage) { click(p, h); break; }
         CHECK(changedLayers().empty());
@@ -470,7 +470,7 @@ int main()
     saveListTests();
 
     // The panel is never bigger than the layers it has room for.
-    CHECK(Panel::kLayerCount == 34);
+    CHECK(Panel::kLayerCount == 35);
 
     std::printf(failures ? "%d FAILED\n" : "all menu tests passed\n", failures);
     return failures ? 1 : 0;

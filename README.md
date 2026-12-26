@@ -45,7 +45,7 @@ Portal 2.
 <p align="center"><img src="imgs/pause-menu.jpg" width="800" alt="The VR pause menu and its load game screen"></p>
 
 **VR SETTINGS** is part of both, so you can change comfort, controls, weapon and visual
-options without leaving the game. Its four pages are shown here.
+options without leaving the game. Four of its five pages are shown here.
 
 <p align="center"><img src="imgs/vr-settings.jpg" width="800" alt="The four pages of the in-game VR SETTINGS panel"></p>
 
@@ -56,7 +56,18 @@ options without leaving the game. Its four pages are shown here.
 * Portal gun sits in your hand out of the box, with offsets to fine-tune it
 * Laser pointer or aim dot that shows where your portal will land
 * The gun in your hand stops at walls instead of going through them
+* Carried objects turn with your hand, not your head, so you can aim a redirection cube's laser
+* Carried objects are drawn right at your hand, without trailing behind or stuttering when you move
+  (single player and hosting)
 * Room-scale walking with wall collision (the view fades to black if you look into a wall)
+* Controller vibration from the game's own patterns, plus pulses for shots, portal travel, picking up and dropping, and landing, and taps in the VR menus
+* Physical crouch: duck in real life to duck in the game
+* Left-handed mode moves the portal buttons to the left trigger and grip
+* Co-op gesture: press `X` to wave
+* Subtitles and hints on a panel in front of you, with hints naming your controller buttons instead of keys
+* A GAME page in VR settings for captions, portal funneling, game hints and volume, showing Portal 2's own current values
+* Use picks up and presses what the portal gun points at
+* Snap turning by default (smooth turning can be chosen in VR settings)
 * Peeking, shooting and walking through portals with your own movement, including floor and ceiling portals
   (the view turns with the exit portal)
 * With your head through a portal, you can look back and see your body standing where you really are
@@ -64,7 +75,6 @@ options without leaving the game. Its four pages are shown here.
 * VR main and pause menus with new game, save, load and VR settings (see below)
 
 ## Things that need fixing
-* Use the game's own haptic feedback
 * Portal 2's other screens (co-op, community test chambers, options, add-ons) are still flat; the VR menus open them
 * CPU is underutilized
 
@@ -112,10 +122,13 @@ These options are in `VR/config.txt`:
 | `RoomScale` | Walking in your room moves you (needs 6DOF) |
 | `RoomScalePortals` | Walk, peek and shoot through portals. Set to `false` if it misbehaves |
 | `AimMode` | `0` = none, `1` = dot where the shot lands, `2` = laser |
+| `HapticStrength` | Controller vibration, `0` (off) to `1` |
+| `HeldObjectGap` | How far from your hand carried objects sit (`-12` closer to `40` further, default `20`) |
+| `PhysicalCrouch` | Duck in real life to duck in the game (on by default; recentre while standing) |
+| `CrouchDepth` | How far down counts as ducking, in metres (`0.35` by default) |
+| `FastSubmit` | Don't wait for the GPU each frame, for a higher frame rate (on by default) |
 | `CrosshairSize` | Size of the aim dot. A `VR/crosshair.png` with a transparent background replaces the dot |
-| `GunEffectFix` | Keeps the laser and gun effects attached to the gun |
 | `GunCollision` | Walls stop the gun in your hand; its laser and shots move with it (on by default) |
-| `SteadyGun` | Keeps the gun still in your hand: no bob while walking, no trailing behind turns (on by default) |
 | `PauseMenuVR` | The VR main and pause menus instead of Portal 2's (on by default) |
 | `MenuDistance` | How far away the VR menu is, in metres (`1.3` by default, `0.8` to `2.5`) |
 | `ApplyPitchAndRollPortalRotationOffset` | After going through, tilt the view with the exit portal and then level out |
@@ -138,7 +151,7 @@ Screens opened from the main menu have nothing on the left.
 | Continue | Loads your newest save (shown once you have one) |
 | New game | Starts a chapter. Lists the chapters you have reached |
 | Load game | Lists your saves with chapter and date, newest first |
-| VR settings | The four settings pages |
+| VR settings | The five settings pages |
 | Portal 2 menu | Switches to Portal 2's own menu: co-op, community test chambers, options, add-ons |
 | Quit game | Asks first |
 
@@ -150,7 +163,7 @@ Screens opened from the main menu have nothing on the left.
 | Save game | Makes a new save |
 | Load game | Lists your saves |
 | Recenter | Brings you and the menu to where you are looking |
-| VR settings | The four settings pages |
+| VR settings | The five settings pages |
 | Portal 2 menu | Switches to Portal 2's own pause screen until you resume |
 | Exit to main menu | Asks first, then leaves the map |
 
@@ -161,7 +174,8 @@ you after a moment.
 On Portal 2's own menus a small tab sits next to them: **VR MENU** takes you back to the VR menu. The settings cover
 turning, positional tracking, comfort vignettes and menu distance, controls (left-handed, aim indicator and dot size, room-scale walking and
 portals), portal gun offsets and collision, and visuals (world scale, IPD, anti-aliasing, desktop mirror, tilt through
-portals, steady gun, VR menus on/off). Changes apply immediately, except menu distance, anti-aliasing and VR menus, and are saved to
+portals, VR menus on/off). The GAME page shows Portal 2's own captions, portal funneling, game hints and volume settings as
+they are now, and changes them in the game. Changes apply immediately, except menu distance, anti-aliasing and VR menus, and are saved to
 `VR/config.txt` (comments and unknown options are kept). You can still edit that file by hand.
 
 The main menu video is the one Portal 2 shows for how far you have come. To have a still picture of your own there
@@ -181,7 +195,7 @@ L4D2VR/      the mod (C++, Visual Studio). Building it copies d3d9.dll into modf
 modfiles/    exactly what gets installed into the Portal 2 folder (d3d9.dll, VR/config.txt, DLC vpk, ...)
 imgs/        icon and logo (launcher and exe) and the README screenshots
 launcher/    the Python launcher: installs / updates modfiles, switches the mod on or off, starts VR
-dxvk/, thirdparty/   git submodules and vendored SDKs (dxvk, MinHook, OpenVR)
+dxvk/, thirdparty/   DXVK (our copy, see dxvk/CHANGES.md), MinHook (submodule), OpenVR
 ```
 
 ## How the launcher works

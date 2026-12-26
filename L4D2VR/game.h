@@ -90,6 +90,10 @@ public:
     CBaseEntity *GetClientEntity(int entityIndex);
     char *getNetworkName(uintptr_t *entity);
     void ClientCmd(const char *szCmdString);
+    // The current value of one of the game's console variables
+    float ConVarValue(const char *name, float fallback);
+    // Sets one directly, which also works for those the console only takes with cheats on
+    void SetConVar(const char *name, int value);
     void ClientCmd_Unrestricted(const char *szCmdString);
 
     typedef void *(__cdecl *tCreateInterface)(const char *name, int *returnCode);

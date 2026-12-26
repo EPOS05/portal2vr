@@ -38,8 +38,30 @@
       },
       "/actions/main" : {
          "sources" : [
-            {"inputs" : {"click" : {"output" : "/actions/main/in/MenuClick"}}, "mode" : "button", "path" : "/user/hand/left/input/trigger"},
-            {"inputs" : {"click" : {"output" : "/actions/main/in/MenuClick"}}, "mode" : "button", "path" : "/user/hand/right/input/trigger"},
+            {
+               "inputs" : {
+                  "click" : {
+                     "output" : "/actions/main/in/MenuClick"
+                  }
+               },
+               "mode" : "button",
+               "path" : "/user/hand/left/input/trigger",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
+            },
+            {
+               "inputs" : {
+                  "click" : {
+                     "output" : "/actions/main/in/MenuClick"
+                  }
+               },
+               "mode" : "button",
+               "path" : "/user/hand/right/input/trigger",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
+            },
             {
                "inputs" : {
                   "click" : {
@@ -51,7 +73,8 @@
                },
                "mode" : "joystick",
                "parameters" : {
-                  "deadzone_pct" : "10"
+                  "deadzone_pct" : "10",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/left/input/thumbstick"
             },
@@ -66,7 +89,8 @@
                },
                "mode" : "joystick",
                "parameters" : {
-                  "deadzone_pct" : "10"
+                  "deadzone_pct" : "10",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/right/input/thumbstick"
             },
@@ -77,11 +101,12 @@
                   }
                },
                "mode" : "button",
-                "parameters" : {
-                   "force_input" : "force",
-                   "click_activate_threshold": "0.45",
-                   "click_deactivate_threshold": "0.4"
-                },
+               "parameters" : {
+                  "force_input" : "force",
+                  "click_activate_threshold" : "0.45",
+                  "click_deactivate_threshold" : "0.4",
+                  "haptic_amplitude" : "0"
+               },
                "path" : "/user/hand/left/input/grip"
             },
             {
@@ -91,7 +116,10 @@
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/trigger"
+               "path" : "/user/hand/right/input/trigger",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
             {
                "inputs" : {
@@ -112,7 +140,8 @@
                "parameters" : {
                   "deadzone_pct" : "70",
                   "overlap_pct" : "0",
-                  "sub_mode" : "touch"
+                  "sub_mode" : "touch",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/right/input/thumbstick"
             },
@@ -123,16 +152,22 @@
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/b"
+               "path" : "/user/hand/right/input/b",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
-			{
+            {
                "inputs" : {
                   "click" : {
                      "output" : "/actions/main/in/ActivateVR"
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/a"
+               "path" : "/user/hand/right/input/a",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
             {
                "inputs" : {
@@ -141,27 +176,36 @@
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/a"
+               "path" : "/user/hand/right/input/a",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
-			{
+            {
                "inputs" : {
                   "click" : {
                      "output" : "/actions/main/in/MenuSelect"
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/a"
+               "path" : "/user/hand/right/input/a",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
-			{
+            {
                "inputs" : {
                   "click" : {
                      "output" : "/actions/main/in/MenuBack"
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/right/input/b"
+               "path" : "/user/hand/right/input/b",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
-			{
+            {
                "inputs" : {
                   "east" : {
                      "output" : "/actions/main/in/MenuRight"
@@ -180,27 +224,34 @@
                "parameters" : {
                   "deadzone_pct" : "70",
                   "overlap_pct" : "0",
-                  "sub_mode" : "touch"
+                  "sub_mode" : "touch",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/left/input/thumbstick"
             },
-			{
+            {
                "inputs" : {
                   "click" : {
                      "output" : "/actions/main/in/Scoreboard"
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/left/input/a"
+               "path" : "/user/hand/left/input/a",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
-			{
+            {
                "inputs" : {
                   "click" : {
                      "output" : "/actions/main/in/Pause"
                   }
                },
                "mode" : "button",
-               "path" : "/user/hand/left/input/b"
+               "path" : "/user/hand/left/input/b",
+               "parameters" : {
+                  "haptic_amplitude" : "0"
+               }
             },
             {
                "inputs" : {
@@ -211,8 +262,9 @@
                "mode" : "button",
                "parameters" : {
                   "force_input" : "force",
-                  "click_activate_threshold": "0.45",
-                  "click_deactivate_threshold": "0.4"
+                  "click_activate_threshold" : "0.45",
+                  "click_deactivate_threshold" : "0.4",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/left/input/grip"
             },
@@ -225,8 +277,9 @@
                "mode" : "button",
                "parameters" : {
                   "force_input" : "force",
-                  "click_activate_threshold": "0.45",
-                  "click_deactivate_threshold": "0.4"
+                  "click_activate_threshold" : "0.45",
+                  "click_deactivate_threshold" : "0.4",
+                  "haptic_amplitude" : "0"
                },
                "path" : "/user/hand/right/input/grip"
             }
@@ -240,4 +293,3 @@
    "options" : {},
    "simulated_actions" : []
 }
-

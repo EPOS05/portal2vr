@@ -1,4 +1,7 @@
 #pragma once
+#include <mutex>
+#include <map>
+#include <string>
 #include "openvr.h"
 #include "vector.h"
 #include "vgui_abi.h"
@@ -51,7 +54,7 @@ public:
 	// overlay is what made the first version flicker.
 	// The settings panel is several small overlays (see menu/settings_panel.h), each one twice so a new picture is
 	// uploaded to the hidden copy and swapped in without a frame where nothing shows.
-	static constexpr int kSettingsLayerCount = 34;		// = menu::SettingsPanel::kLayerCount (checked in vr_settings.cpp)
+	static constexpr int kSettingsLayerCount = 35;		// = menu::SettingsPanel::kLayerCount (checked in vr_settings.cpp)
 	vr::VROverlayHandle_t m_SettingsHandles[kSettingsLayerCount][2];
 	int m_SettingsFront[kSettingsLayerCount] = {};
 	bool m_SettingsShown[kSettingsLayerCount] = {};		// the layer's overlay is currently shown
@@ -154,6 +157,7 @@ public:
 	bool m_RoomScale = true;				// config "RoomScale"
 	bool m_RoomScaleDriving = false;		// the last server tick could move the player; if not, the camera follows the head as before
 	bool m_RoomScaleHasReference = false;
+	bool m_RoomScaleSuspended = false;		// riding an elevator: the camera follows the head until it stops
 	Vector m_RoomScalePrevHead = { 0,0,0 };	// head position (tracking space) already turned into player movement
 	Vector m_RoomScaleLeftover = { 0,0,0 };	// how far the head is past where the body could go (walls), game units
 	Vector m_RoomScaleLastBody = { 0,0,0 };
@@ -167,8 +171,6 @@ public:
 	void HideWallFade();
 
 	bool m_RecreateBeam = false;
-	bool m_SteadyGun = true;				// config "SteadyGun": no gun bob
-	bool m_GunEffectFix = true;			// config "GunEffectFix": effects stay on the gun
 	bool m_GunCollision = true;			// config "GunCollision": walls stop the gun in your hand
 	Vector m_GunPush = { 0,0,0 };		// how far walls currently hold the gun away from the controller
 	void *m_ServerPlayer = nullptr;		// the server's copy of you, and when it was last seen
@@ -243,9 +245,82 @@ public:
 	bool m_PushingThumbstick = false;
 	bool m_PointerCreated = false;
 
-	// action set
+	// action sets: the buttons, and the hidden one with the vibration outputs
 	vr::VRActionSetHandle_t m_ActionSet;
-	vr::VRActiveActionSet_t m_ActiveActionSet;
+	vr::VRActionSetHandle_t m_BaseActionSet;
+	vr::VRActiveActionSet_t m_ActiveActionSets[2];
+
+	// Console commands held down by a button (see HoldCommand)
+	enum HeldButton { Held_Attack, Held_Attack2, Held_Jump, Held_Duck, Held_Use, Held_Reload, Held_Count };
+	unsigned int m_HeldCommands = 0;
+	void HoldCommand(HeldButton button, bool down);
+	void ReleaseHeldCommands();
+
+	// Vibration
+	vr::VRActionHandle_t m_HapticLeft = vr::k_ulInvalidActionHandle;
+	vr::VRActionHandle_t m_HapticRight = vr::k_ulInvalidActionHandle;
+	float m_HapticStrength = 1.0f;			// config "HapticStrength": 0 = off
+	void Pulse(bool gunHandOnly, float seconds, float strength);
+	void MenuPulse(int hand, float seconds, float strength);	// 0 left, 1 right
+	std::chrono::steady_clock::time_point m_MenuPulseEnd[2];	// per hand, so a weaker tap can't cut one off
+	float m_MenuPulseStrength[2] = {};
+	// The carried object is drawn at your hand, set each frame by UpdateHeldObject.
+	void UpdateHeldObject(void *localPlayer);
+	void *m_HeldRenderable = nullptr;
+	Vector m_HeldDrawAt;
+	QAngle m_HeldDrawAngles;
+	bool m_HeldDrawTurned = false;			// also turned with the hand (redirection cube)
+	float m_HeldObjectGap = 20.0f;			// config "HeldObjectGap": carried objects sit their own size plus this away
+
+	// Controller button names for the game's hints
+	const char *HintButton(const std::string &command);
+	std::map<std::string, std::string> m_HintButtons;
+
+
+	// The game's own vibrations, played on the controllers from the game's patterns.
+	struct RumbleChannel
+	{
+		int effect = 0;						// 0 = free
+		float scale = 1.0f;
+		bool loop = false;
+		std::chrono::steady_clock::time_point start;
+	};
+	static constexpr int kRumbleChannels = 4;
+	RumbleChannel m_Rumble[kRumbleChannels];
+	const uint8_t *m_RumbleTable = nullptr;	// the game's rumble object, which holds the patterns
+	std::mutex m_RumbleLock;
+	void OnGameRumble(const void *table, int effect, int data, int flags);
+	void PlayGameRumble();
+	std::chrono::steady_clock::time_point m_EventPulseEnd;	// a short kick of the mod's own is playing
+	void StopGameRumble();
+
+	bool m_WasHolding = false;
+	float m_FallSampleZ = 0.0f;
+	float m_FallSpeed = 0.0f;
+	std::chrono::steady_clock::time_point m_FallSampleTime;
+	void UpdateEventHaptics(const void *localPlayer);
+
+	// Subtitles and hints: the game's HUD painted into its own texture, shown as a panel in front of you.
+	// Portal 2's own settings, offered in the VR menu so you don't need the game's menus. -10 = not chosen
+	// here, leave the game's setting alone.
+	bool m_HudCaptured = false;				// this frame's HUD is in m_HUDTexture
+	vr::VROverlayHandle_t m_HudOverlay = vr::k_ulOverlayHandleInvalid;
+	void ShowHudPanel();
+	void HideHudPanel();
+
+
+	// Don't wait for the GPU to finish before handing the frame to SteamVR (config "FastSubmit").
+	bool m_FastSubmit = true;
+
+	// Physical crouch
+	bool m_PhysicalCrouch = true;			// config "PhysicalCrouch"
+	float m_CrouchDepth = 0.35f;			// config "CrouchDepth": metres below standing height
+	float m_StandingHeight = -1000.0f;
+	bool m_PhysicallyCrouched = false;
+	bool m_CrouchCompensating = false;
+	float m_CrouchLift = 0.0f;				// game units added back to the view while crouched
+	bool UpdatePhysicalCrouch();
+	void UpdateCrouchCompensation(const void *localPlayer);
 
 	// actions
 	vr::VRActionHandle_t m_ActionJump;
@@ -283,7 +358,7 @@ public:
 	std::chrono::steady_clock::time_point m_PrevFrameTime;
 
 	float m_TurnSpeed = 0.15;
-	bool m_SnapTurning = false;
+	bool m_SnapTurning = true;
 	float m_SnapTurnAngle = 45.0;
 	bool m_LeftHanded = false;
 	float m_VRScale = 43.2;
@@ -375,6 +450,7 @@ public:
 	void GetPoseData(vr::TrackedDevicePose_t &poseRaw, TrackedDevicePoseData &poseOut);
 	void ParseConfigFile();
 	void WaitForConfigUpdate();
-	Vector Trace(uint32_t* localPlayer);
+	Vector Trace(uint32_t* localPlayer, bool hitCreatures = false);
+	Vector m_UseAimPos = { 0, 0, 0 };		// like m_AimPos, but turrets and the like count
 	Vector TraceEye(uint32_t* localPlayer, Vector cameraPos, Vector eyePos, QAngle& eyeAngle);
 };

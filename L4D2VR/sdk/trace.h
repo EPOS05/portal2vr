@@ -209,6 +209,21 @@ public:
 
 
 
+// Hits everything but the one tracing, creatures included.
+class CTraceFilterSkipSelf : public CTraceFilter
+{
+public:
+	CTraceFilterSkipSelf(IHandleEntity *passentity)
+		: CTraceFilter(passentity, 0)
+	{
+	}
+
+	virtual bool ShouldHitEntity(IHandleEntity *pServerEntity, int contentsMask)
+	{
+		return pServerEntity != m_pPassEnt;
+	}
+};
+
 struct Ray_t
 {
 	VectorAligned  m_Start;	// starting point, centered within the extents

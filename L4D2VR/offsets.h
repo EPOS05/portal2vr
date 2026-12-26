@@ -1,17 +1,19 @@
 #pragma once
 #include "sigscanner.h"
 #include "game.h"
+#include "mod_log.h"
 
 
 struct Offset
 {
     std::string moduleName;
     int offset;
-    int address;
+    int address = 0;
+    inline static bool anyMissing = false;
     std::string signature;
     int sigOffset;
 
-    Offset(std::string moduleName, int currentOffset, std::string signature, int sigOffset = 0)
+    Offset(std::string moduleName, int currentOffset, std::string signature, int sigOffset = 0, bool optional = false)
     {
         this->moduleName = moduleName;
         this->offset = currentOffset;
@@ -26,7 +28,8 @@ struct Offset
             
         if (newOffset == -1)
         {
-            Game::errorMsg(("Signature not found: " + signature).c_str());
+            modLog("mod", "Signature not found in " + moduleName + ": " + signature);
+            anyMissing = anyMissing || !optional;     // the mod runs without the optional ones
             return;
         }
 
@@ -38,6 +41,8 @@ class Offsets
 {
 public:
     Offset GetFullScreenTexture =        { "client.dll", 0x1A83F0, "A1 ? ? ? ? 85 C0 75 53 8B 0D ? ? ? ? 8B 01 8B 90 ? ? ? ? 6A 00 6A 01 68 ? ? ? ? 68 ? ? ? ? FF D2 50 B9 ? ? ? ? E8 ? ? ? ? 80 3D ? ? ? ? ? 75 1C 8B 0D ? ? ? ? 8B 01 8B 90 ? ? ? ? 68 ? ? ? ? C6 05 ? ? ? ? ? FF D2 A1 ? ? ? ? C3" };
+    // The game's vibration player (client.dll). Without it only the mod's own haptics are felt.
+    Offset RumbleEffect =                { "client.dll", 0xBE600, "55 8B EC 57 8B F9 8A 4D 0C 84 C9 75 ? 8B 4D 08 0F 57 C0", 0, true };
     Offset RenderView =                  { "client.dll", 0x1F2120, "55 8B EC 83 EC 2C 53 56 8B F1 6A 00 8D 8E ? ? ? ? E8 ? ? ? ?" };
     Offset g_pClientMode =               { "client.dll", 0x28A600, "8B 0D ? ? ? ? 8B", 2 };
     Offset CalcViewModelView =           { "client.dll", 0x27D750, "55 8B EC 83 EC 34 53 8B D9 80 BB" };
@@ -95,6 +100,13 @@ public:
     Offset StopEmission = { "client.dll", 0x17B6A0, "55 8B EC 53 8B 5D 08 57 8B F9 F6 87 ? ? ? ? ? 74 7F" };
 
     // Aim related
+    // Portal 2's own crosshair (the dot and the two portal marks)
+    Offset CHUDQuickInfo_ShouldDraw =    { "client.dll", 0x28BA70, "57 8B F9 83 BF AC 01 00 00 00 74 2D 83 BF A4 01 00 00 00 74 24", 0, true };
+    // The game's hints: which icon and key name a hint shows, and (for the function it reads the binding with)
+    // where the hint looks up its binding
+    Offset Locator_KeyIcon =             { "client.dll", 0x147830, "55 8B EC 56 8B F1 8B 0D ? ? ? ? 8B 01 8B 90 ? ? ? ? 57 FF D2 8B 4E 38 8B F8 85 C9 7F 20", 0, true };
+    Offset Locator_DrawKeyName =         { "client.dll", 0x148AC0, "55 8B EC 81 EC 8C 01 00 00 53 89 4D FC 8B 0D ? ? ? ? 8B 01 8B 90", 0, true };
+    Offset Locator_UpdateBinding =       { "client.dll", 0x1481B0, "55 8B EC 51 56 57 8B F9 8D 8F 1C 01 00 00 E8 ? ? ? ? 8B F0 85 F6", 0, true };
     Offset CHudCrosshair_ShouldDraw = { "client.dll", 0x141BE0, "57 8B F9 80 BF ? ? ? ? ? 74 04 32 C0 5F C3" };
 
     // VR Eyes
@@ -121,10 +133,18 @@ public:
 
     //Grababbles
     //Offset Weapon_ShootPosition =        { "client.dll", 0x2A8A60, "55 8B EC 8B 01 8B 90 ? ? ? ? 56 8B 75 08 56 FF D2 8B C6 5E 5D C2 04 00" };
-    Offset Weapon_ShootPosition = { "server.dll", 0x1033C0, "55 8B EC 8B 01 8B 90 ? ? ? ? 56 8B 75 08 56 FF D2 8B C6 5E 5D C2 04 00" };
+    // Several functions look like this; the one wanted returns EyePosition (vtable offset 0x200). With that left open
+    // the first of four matches was hooked, and held objects and shots never moved to the hand.
+    Offset Weapon_ShootPosition = { "server.dll", 0x368490, "55 8B EC 8B 01 8B 90 00 02 00 00 56 8B 75 08 56 FF D2 8B C6 5E 5D C2 04 00" };
     Offset ComputeError = { "server.dll", 0x3C8140, "53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC ? ? ? ? 56 8B F1 8B 86 ? ? ? ? 57 83 F8 FF 74 2A" };
     Offset UpdateObject = { "server.dll", 0x3CA010, "53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC ? ? ? ? 56 57 8B F9 8B 87 ? ? ? ? 89 BD" };
     Offset UpdateObjectVM = { "server.dll", 0x3CBB10, "53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC ? ? ? ? 56 57 8B F9 8B 87 ? ? ? ? 83 F8" };
+    // Which way a carried object faces (CGrabController, server.dll): worked out from the player's body, and for
+    // some objects (redirection cubes, turrets) replaced by their own preferred way. Both follow the hand in VR.
+    Offset CarryAngles =          { "server.dll", 0x3C82C0, "55 8B EC 83 EC 6C 80 B9 49 20 00 00 00 56 8B 75 10 0F 84 FD 00 00 00 8B 06 8B 90 04 02 00 00 8B CE FF D2", 0, true };
+    Offset PreferredCarryAngles = { "server.dll", 0x3C5270, "55 8B EC 8B 45 08 83 EC 18 56 6A 00 68 ? ? ? ? 68 ? ? ? ? 6A 00 50 E8 ? ? ? ? 8B F0 83 C4 14 85 F6 74 49 8B 16", 0, true };
+    // Where a carried object is told to go (CGrabController::SetTargetPosition, server.dll).
+    Offset SetCarryTarget =       { "server.dll", 0x3C88E0, "55 8B EC 80 7D 10 00 8B 45 0C 56 8B F1 57 8B 7D 08 D9 07 D9 5E 04 D9 47 04 D9 5E 08", 0, true };
     Offset RotateObject = { "server.dll", 0x3C7890, "55 8B EC 0F 57 C0 F3 0F 10 4D ? 81 EC ? ? ? ? 0F 2E C8 9F 57 8B F9 F6 C4 44 7A 12" };
     Offset EyeAngles = { "server.dll", 0x103A50, "55 8B EC 8B 81 ? ? ? ? 83 EC 60 56 57 8B 3D ? ? ? ? 83 F8 FF 74 1D" };
 

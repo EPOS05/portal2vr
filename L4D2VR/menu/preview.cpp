@@ -9,7 +9,8 @@ struct FakeHost : menu::SettingsHost
 {
     std::map<std::string, double> v{ { "TurnSpeed", 0.15 }, { "SnapTurnAngle", 45 }, { "VRScale", 43.2 }, { "IPDScale", 1.0 },
                                      { "AimMode", 2 }, { "6DOF", 1 }, { "SnapTurning", 1 }, { "ViewmodelPosCustomOffsetX", 1.3 },
-                                     { "SteadyGun", 1 }, { "MenuDistance", 1.3 }, { "PauseMenuVR", 1 }, { "GunCollision", 1 } };
+                                     { "MenuDistance", 1.3 }, { "PauseMenuVR", 1 }, { "GunCollision", 1 },
+                                     { "Captions", 0 }, { "GameFunneling", 1 }, { "GameHints", 1 }, { "GameVolume", 70 }, { "GameMusic", 50 } };
     double get(const std::string& k) override { return v[k]; }
     void set(const std::string& k, double x) override { v[k] = x; }
     void action(const std::string& a) override { std::printf("action %s\n", a.c_str()); }
@@ -49,7 +50,7 @@ int main(int argc, char** argv)
     FakeHost host;
     menu::SettingsPanel p(&host);
     menu::Canvas out(menu::SettingsPanel::kWidth, menu::SettingsPanel::kHeight);
-    for (int page = 0; page < 4; ++page)
+    for (int page = 0; page < 5; ++page)
     {
         p.setPage(page);
         if (page == 0) p.pointerMove(700, 340);   // hover over the "snap turn angle" row
@@ -107,6 +108,18 @@ int main(int argc, char** argv)
     p.pointerMove(400, 176 + 30);
     settle(p);
     panels("panels-main");
+
+    {
+        const char* names[] = { "A", "B", "X", "Right Trigger", "Left Trigger", "Right Grip", "Left Joystick" };
+        menu::Canvas sheet(7 * (P::kHintIcon + 16), P::kHintIcon + 16), icon(P::kHintIcon, P::kHintIcon);
+        sheet.clear(menu::rgb(160, 165, 170));
+        for (int i = 0; i < 7; ++i)
+        {
+            P::drawHintIcon(icon, names[i]);
+            sheet.blit(icon, 8 + i * (P::kHintIcon + 16), 8);
+        }
+        save(sheet, dir + "/icons.ppm");
+    }
 
     return 0;
 }

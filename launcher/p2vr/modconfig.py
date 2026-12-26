@@ -39,7 +39,7 @@ class Option:
 
 
 OPTIONS: Tuple[Option, ...] = (
-    Option("SnapTurning", "Snap turning", "bool", False, "Movement",
+    Option("SnapTurning", "Snap turning", "bool", True, "Movement",
            "Turn in fixed steps instead of smoothly (more comfortable for many people).", vr_panel=True),
     Option("SnapTurnAngle", "Snap turn angle", "float", 45.0, "Movement",
            "Degrees per snap turn.", 15, 90, 5, vr_panel=True, unit="\u00b0"),
@@ -49,6 +49,14 @@ OPTIONS: Tuple[Option, ...] = (
            "Portal gun in the left hand.", vr_panel=True),
     Option("6DOF", "Room-scale (6DOF)", "bool", True, "Movement",
            "Track head position, not only rotation.", vr_panel=True),
+    Option("HapticStrength", "Vibration", "float", 1.0, "Movement",
+           "How strongly the controllers vibrate. 0 is off.", 0, 1, 0.1, vr_panel=True),
+    Option("HeldObjectGap", "Held object distance", "float", 20.0, "Movement",
+           "How far from your hand carried objects sit.", -12, 40, 2, vr_panel=True),
+    Option("PhysicalCrouch", "Physical crouch", "bool", True, "Movement",
+           "Duck in real life to duck in the game.", vr_panel=True),
+    Option("FastSubmit", "Fast frames", "bool", True, "Visuals",
+           "Higher frame rate. Turn off if the picture glitches.", vr_panel=True),
     Option("AimMode", "Aim indicator", "choice", 2, "Visuals",
            "How the portal gun shows where it points.",
            choices=((0, "None"), (1, "Crosshair (buggy)"), (2, "Laser beam")), vr_panel=True),

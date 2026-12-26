@@ -34,6 +34,12 @@ Game::Game()
     m_VguiSurface = (ISurface *)GetInterface("vguimatsurface.dll", "VGUI_Surface031");
 
     m_Offsets = new Offsets();
+    if (Offset::anyMissing)
+    {
+        // A game update moved something the mod needs. Leave the game untouched: it plays flat instead of crashing.
+        errorMsg("This Portal 2 version is not supported yet, so VR is off.\nSee p2vr_mod.log in the Portal 2 folder.");
+        return;
+    }
 
     m_ClientMode = **(IClientMode***)(m_Offsets->g_pClientMode.address);
 
@@ -51,6 +57,38 @@ void *Game::GetInterface(const char *dllname, const char *interfacename)
     void *createdInterface = CreateInterface(interfacename, &returnCode);
 
     return createdInterface;
+}
+
+// The console variable itself (the parent, where its value is kept), or null.
+static uint8_t *findConVar(Game *game, const char *name)
+{
+    static void *cvars = game->GetInterface("vstdlib.dll", "VEngineCvar007");
+    if (!cvars)
+        return nullptr;
+
+    // ICvar::FindVar, at the place in its list the game's own code calls it from
+    typedef uint8_t *(__thiscall *tFindVar)(void *, const char *);
+    uint8_t *var = ((tFindVar)(*(void ***)cvars)[16])(cvars, name);
+    if (!var)
+        return nullptr;
+
+    uint8_t *parent = *(uint8_t **)(var + 0x1C);     // ConVar::m_pParent
+    return parent ? parent : var;
+}
+
+float Game::ConVarValue(const char *name, float fallback)
+{
+    uint8_t *var = findConVar(this, name);
+    return var ? *(float *)(var + 0x2C) : fallback;        // ConVar::m_fValue
+}
+
+void Game::SetConVar(const char *name, int value)
+{
+    if (uint8_t *var = findConVar(this, name))
+    {
+        *(float *)(var + 0x2C) = (float)value;
+        *(int *)(var + 0x30) = value;                      // ConVar::m_nValue
+    }
 }
 
 void Game::errorMsg(const char *msg)
